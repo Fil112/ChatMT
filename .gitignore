@@ -1,0 +1,14 @@
+# --- IntelliJ IDEA ---
+.idea/
+*.iml
+*.iws
+*.ipr
+.shelf/
+.history
+
+# --- Build outputs ---
+target/
+dependency-reduced-pom.xml
+
+# --- Local notes ---
+.zametki
