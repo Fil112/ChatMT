@@ -1,0 +1,72 @@
+name: 🐛 Сообщить о баге (Bug Report)
+description: Нашли ошибку, падение или некорректное поведение ChatMT?
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за помощь в улучшении **ChatMT**! Пожалуйста, заполните форму как можно подробнее.
+
+  - type: input
+    id: plugin_version
+    attributes:
+      label: Версия ChatMT
+      placeholder: "например, 2.2.1"
+    validations:
+      required: true
+
+  - type: input
+    id: server_core
+    attributes:
+      label: Ядро и версия сервера
+      placeholder: "например, Paper 1.20.4 / Purpur 1.21.1 / Spigot 1.16.5"
+    validations:
+      required: true
+
+  - type: input
+    id: java_version
+    attributes:
+      label: Версия Java
+      placeholder: "например, Java 17 / Java 21 / Java 8"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: database_type
+    attributes:
+      label: Используемая база данных
+      options:
+        - SQLite
+        - MySQL
+        - Не уверен / не относится к проблеме
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Описание проблемы
+      description: Что пошло не так?
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Шаги для воспроизведения
+      placeholder: |
+        1. Выполнить команду ...
+        2. Написать в чат ...
+        3. Увидеть ошибку ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Логи / Stacktrace
+      description: Вставьте ошибки из консоли или `plugins/ChatMT/logs/errors.log` (API-ключи предварительно скройте!).
+      render: text
+    validations:
+      required: false

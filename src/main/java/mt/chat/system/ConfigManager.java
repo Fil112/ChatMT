@@ -25,14 +25,13 @@ public class ConfigManager {
         }
         config = YamlConfiguration.loadConfiguration(configFile);
 
-        // 2. Создание папки language
+        // 2. Создание папки language и выгрузка отсутствующих стандартных языков
         File langFolder = new File(loader.getPlugin().getDataFolder(), "language");
         if (!langFolder.exists()) {
             langFolder.mkdirs();
-            // Выгружаем стандартные языки из jar-файла при первом запуске
-            saveDefaultLanguage(langFolder, "ru.yml");
-            saveDefaultLanguage(langFolder, "en.yml");
         }
+        saveDefaultLanguage(langFolder, "ru.yml");
+        saveDefaultLanguage(langFolder, "en.yml");
 
         // 3. Читаем выбранный язык из config.yml (по умолчанию ru)
         String langName = config.getString("system.language", "ru") + ".yml";
@@ -41,11 +40,19 @@ public class ConfigManager {
         // Защита от дурака: если админ указал несуществующий язык (например, fr.yml),
         // плагин не крашнется, а просто создаст пустой файл или откатится
         if (!activeLangFile.exists()) {
-            loader.getLoggerMT().error("Языковой файл " + langName + " не найден! Будет создан пустой файл.");
+            logError("Языковой файл " + langName + " не найден! Будет создан пустой файл.");
             saveDefaultLanguage(langFolder, langName);
         }
 
         messages = YamlConfiguration.loadConfiguration(activeLangFile);
+    }
+
+    private void logError(String msg) {
+        if (loader.getLoggerMT() != null) {
+            loader.getLoggerMT().error(msg);
+        } else {
+            loader.getPlugin().getLogger().severe(msg);
+        }
     }
 
     private void saveDefaultLanguage(File langFolder, String fileName) {
@@ -59,7 +66,7 @@ public class ConfigManager {
                 try {
                     file.createNewFile();
                 } catch (IOException e) {
-                    loader.getLoggerMT().error("Не удалось создать языковой файл: " + fileName);
+                    logError("Не удалось создать языковой файл: " + fileName);
                 }
             }
         }

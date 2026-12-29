@@ -3,9 +3,6 @@ package mt.chat.listeners;
 import mt.chat.ai.AiManager;
 import mt.chat.system.MonolithLoader;
 import mt.chat.utils.ColorUtils;
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.minimessage.MiniMessage;
-import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -35,8 +32,7 @@ public class ChatListener implements Listener {
             );
             String timeLeft = loader.getPunishManager().getMuteRemainingTime(player.getUniqueId());
 
-            Component comp = MiniMessage.miniMessage().deserialize(muteMsg.replace("%time%", timeLeft));
-            player.sendMessage(LegacyComponentSerializer.legacySection().serialize(comp));
+            ColorUtils.send(player, muteMsg.replace("%time%", timeLeft));
             return;
         }
 
@@ -56,7 +52,7 @@ public class ChatListener implements Listener {
                             "ai.thinking",
                             "<gray><i>[ИИ] Думаю над ответом...</i>"
                     );
-                    player.sendMessage(ColorUtils.colorize(thinkingMsg));
+                    ColorUtils.send(player, thinkingMsg);
 
                     ai.askAi(prompt, response -> {
                         Bukkit.getScheduler().runTask(loader.getPlugin(), () -> {
@@ -64,7 +60,7 @@ public class ChatListener implements Listener {
                                     "ai.format",
                                     "<dark_gray>[<gradient:#00f2fe:#4facfe>ИИ</gradient><dark_gray>] <white>%response%"
                             );
-                            Bukkit.broadcastMessage(ColorUtils.colorize(format.replace("%response%", response)));
+                            ColorUtils.broadcast(format.replace("%response%", ColorUtils.escapeTags(response)));
                         });
                     });
                 }
@@ -84,10 +80,24 @@ public class ChatListener implements Listener {
             return;
         }
 
-        // 4. Антимат (чистим обходы и цензурим)
+        // 4. Антимат (чистим обходы и цензурим / блокируем)
+        String swearAction = loader.getConfigManager().getConfig().getString("filters.swear.action", "replace").toLowerCase();
+        if (swearAction.equals("block") && loader.getAntiSwear().containsSwear(player, message)) {
+            event.setCancelled(true);
+            String blockMsg = loader.getConfigManager().getMessages().getString("system.swear-blocked", "<red>Ненормативная лексика запрещена!");
+            ColorUtils.send(player, blockMsg);
+            return;
+        }
         message = loader.getAntiSwear().filterSwear(player, message);
 
-        // 5. Антикапс
+        // 5. Антикапс (поддержка action: block / lower)
+        String capsAction = loader.getConfigManager().getConfig().getString("filters.caps.action", "lower").toLowerCase();
+        if (capsAction.equals("block") && loader.getChatFilters().isTooMuchCaps(player, message)) {
+            event.setCancelled(true);
+            String blockMsg = loader.getConfigManager().getMessages().getString("system.caps-blocked", "<red>Не пишите капсом!");
+            ColorUtils.send(player, blockMsg);
+            return;
+        }
         String safeMessage = loader.getChatFilters().applyAntiCaps(player, message);
         event.setMessage(safeMessage);
 

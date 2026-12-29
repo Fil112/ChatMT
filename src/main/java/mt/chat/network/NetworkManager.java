@@ -16,23 +16,35 @@ public class NetworkManager implements PluginMessageListener {
     private final MonolithLoader loader;
     private static final String BUNGEE_CHANNEL = "BungeeCord";
     private static final String SUB_CHANNEL = "ChatMT";
+    private boolean registered = false;
 
     public NetworkManager(MonolithLoader loader) {
         this.loader = loader;
     }
 
     public void register() {
-        if (!isEnabled()) return;
+        if (!isEnabled() || registered) return;
 
         // Регистрируем входящий и исходящий каналы BungeeCord
         Bukkit.getMessenger().registerOutgoingPluginChannel(loader.getPlugin(), BUNGEE_CHANNEL);
         Bukkit.getMessenger().registerIncomingPluginChannel(loader.getPlugin(), BUNGEE_CHANNEL, this);
+        registered = true;
         loader.getPlugin().getLogger().info(" -> Мост BungeeCord/Velocity успешно инициализирован.");
     }
 
     public void unregister() {
+        if (!registered) return;
         Bukkit.getMessenger().unregisterOutgoingPluginChannel(loader.getPlugin(), BUNGEE_CHANNEL);
         Bukkit.getMessenger().unregisterIncomingPluginChannel(loader.getPlugin(), BUNGEE_CHANNEL, this);
+        registered = false;
+    }
+
+    public void reload() {
+        if (isEnabled() && !registered) {
+            register();
+        } else if (!isEnabled() && registered) {
+            unregister();
+        }
     }
 
     public boolean isEnabled() {
@@ -124,7 +136,11 @@ public class NetworkManager implements PluginMessageListener {
                     "formats.pm-send",
                     "<gray>Вы -> %target%: <white>%message%"
             );
-            sender.sendMessage(ColorUtils.colorize(sendFormat.replace("%target%", targetName).replace("%message%", message)));
+            String safeMessage = ColorUtils.escapeTags(message);
+            ColorUtils.send(sender, sendFormat
+                    .replace("%target%", ColorUtils.escapeTags(targetName))
+                    .replace("%message%", safeMessage)
+                    .replace("<message>", safeMessage));
         } catch (IOException e) {
             loader.getLoggerMT().error("Ошибка отправки ЛС через сеть: " + e.getMessage());
         }
@@ -196,13 +212,13 @@ public class NetworkManager implements PluginMessageListener {
                 "<dark_gray>[<aqua>%server%<dark_gray>] [<gold>G<dark_gray>] <gray>%player% <dark_gray>» <white>%message%"
         );
 
-        String ready = ColorUtils.colorize(template
-                .replace("%server%", originServer)
-                .replace("%player%", senderName)
-                .replace("%message%", message));
+        String ready = template
+                .replace("%server%", ColorUtils.escapeTags(originServer))
+                .replace("%player%", ColorUtils.escapeTags(senderName))
+                .replace("%message%", ColorUtils.escapeTags(message));
 
         for (Player p : Bukkit.getOnlinePlayers()) {
-            p.sendMessage(ready);
+            ColorUtils.send(p, ready);
         }
     }
 
@@ -218,14 +234,14 @@ public class NetworkManager implements PluginMessageListener {
                 "<dark_gray>[<red>Staff<dark_gray>|<aqua>%server%<dark_gray>] <gray>%player% <dark_gray>» <red>%message%"
         );
 
-        String ready = ColorUtils.colorize(template
-                .replace("%server%", originServer)
-                .replace("%player%", senderName)
-                .replace("%message%", message));
+        String ready = template
+                .replace("%server%", ColorUtils.escapeTags(originServer))
+                .replace("%player%", ColorUtils.escapeTags(senderName))
+                .replace("%message%", ColorUtils.escapeTags(message));
 
         for (Player p : Bukkit.getOnlinePlayers()) {
             if (p.hasPermission("chatmt.channel.staff")) {
-                p.sendMessage(ready);
+                ColorUtils.send(p, ready);
             }
         }
     }
@@ -238,11 +254,26 @@ public class NetworkManager implements PluginMessageListener {
 
         Player target = Bukkit.getPlayerExact(targetName);
         if (target != null && target.isOnline()) {
+            // Проверка игнора на стороне получателя (если отправитель известен на этом сервере)
+            @SuppressWarnings("deprecation")
+            Player localSender = Bukkit.getPlayerExact(senderName);
+            if (localSender != null && loader.getIgnoreManager().isIgnored(target.getUniqueId(), localSender.getUniqueId())) {
+                return;
+            }
+
             String formatFrom = loader.getConfigManager().getMessages().getString(
                     "formats.pm-receive",
                     "<gray>%sender% -> Вам: <white>%message%"
             );
-            target.sendMessage(ColorUtils.colorize(formatFrom.replace("%sender%", senderName).replace("%message%", message)));
+            String safeMessage = ColorUtils.escapeTags(message);
+            ColorUtils.send(target, formatFrom
+                    .replace("%sender%", ColorUtils.escapeTags(senderName))
+                    .replace("%message%", safeMessage)
+                    .replace("<message>", safeMessage));
+
+            if (loader.getSpyManager() != null) {
+                loader.getSpyManager().sendSocialSpyLog(senderName, target.getName(), message, localSender, target);
+            }
         }
     }
 }

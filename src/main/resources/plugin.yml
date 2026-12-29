@@ -4,6 +4,7 @@ main: mt.chat.ChatMT
 api-version: '1.16'
 author: MT Studio
 description: Ультимативный чат-менеджер и система модерации
+softdepend: [PlaceholderAPI]
 
 commands:
   mt:
@@ -41,3 +42,42 @@ commands:
     aliases: [ bc, announce ]
   ignore:
     description: Игнорировать игрока
+
+permissions:
+  chatmt.admin:
+    description: Доступ к перезагрузке и админ-функциям ChatMT
+    default: op
+  chatmt.admin.broadcast:
+    description: Доступ к /broadcast
+    default: op
+  chatmt.admin.hover:
+    description: Видимость кнопок быстрой hover-модерации
+    default: op
+  chatmt.spy:
+    description: Доступ к Social Spy и Command Spy
+    default: op
+  chatmt.channel.staff:
+    description: Доступ к каналу персонала (#staff)
+    default: op
+  chatmt.punish.kick:
+    default: op
+  chatmt.punish.ban:
+    default: op
+  chatmt.punish.unban:
+    default: op
+  chatmt.punish.mute:
+    default: op
+  chatmt.punish.unmute:
+    default: op
+  chatmt.punish.warn:
+    default: op
+  chatmt.punish.unwarn:
+    default: op
+  chatmt.bypass.spam:
+    default: op
+  chatmt.bypass.caps:
+    default: op
+  chatmt.bypass.ads:
+    default: op
+  chatmt.bypass.swear:
+    default: op

@@ -3,14 +3,58 @@ package mt.chat.moderation;
 import mt.chat.system.MonolithLoader;
 import org.bukkit.entity.Player;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
 
 public class AntiSwear {
 
     private final MonolithLoader loader;
 
+    // Соответствие кириллических букв их латинским двойникам для regex-замены
+    private static final Map<Character, String> HOMOGLYPHS = new HashMap<>();
+    static {
+        HOMOGLYPHS.put('а', "[аa]");
+        HOMOGLYPHS.put('о', "[оo]");
+        HOMOGLYPHS.put('е', "[еe]");
+        HOMOGLYPHS.put('с', "[сc]");
+        HOMOGLYPHS.put('р', "[рp]");
+        HOMOGLYPHS.put('х', "[хx]");
+        HOMOGLYPHS.put('у', "[уy]");
+        HOMOGLYPHS.put('м', "[мm]");
+        HOMOGLYPHS.put('т', "[тt]");
+        HOMOGLYPHS.put('в', "[вb]");
+        HOMOGLYPHS.put('к', "[кk]");
+    }
+
     public AntiSwear(MonolithLoader loader) {
         this.loader = loader;
+    }
+
+    public boolean containsSwear(Player player, String message) {
+        if (player.hasPermission("chatmt.bypass.swear")) return false;
+        if (!loader.getConfigManager().getConfig().getBoolean("filters.swear.enabled", true)) return false;
+
+        List<String> badWords = loader.getConfigManager().getConfig().getStringList("filters.swear.words");
+        String normalizedCyrillic = normalizeCyrillic(message);
+        String normalizedLatin = normalizeLatin(message);
+
+        for (String word : badWords) {
+            if (word == null || word.trim().isEmpty()) continue;
+            if (hasCyrillic(word)) {
+                String normWord = normalizeCyrillic(word);
+                if (!normWord.isEmpty() && normalizedCyrillic.contains(normWord)) {
+                    return true;
+                }
+            } else {
+                String normWord = normalizeLatin(word);
+                if (!normWord.isEmpty() && normalizedLatin.contains(normWord)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public String filterSwear(Player player, String message) {
@@ -20,72 +64,90 @@ public class AntiSwear {
         if (!enabled) return message;
 
         List<String> badWords = loader.getConfigManager().getConfig().getStringList("filters.swear.words");
+        String replaceChar = loader.getConfigManager().getConfig().getString("filters.swear.replace-char", "*");
+        if (replaceChar == null || replaceChar.isEmpty()) {
+            replaceChar = "*";
+        }
 
-        // 1. Создаем "грязную" копию текста и нормализуем её для проверки
-        String normalizedMessage = normalizeText(message);
+        String normalizedCyrillic = normalizeCyrillic(message);
+        String normalizedLatin = normalizeLatin(message);
         String filteredMessage = message;
 
-        // 2. Ищем совпадения
         for (String word : badWords) {
-            String normalizedWord = normalizeText(word); // Нормализуем и само слово из конфига на всякий случай
+            if (word == null || word.trim().isEmpty()) continue;
 
-            // Если в сжатом и очищенном тексте найден мат
-            if (normalizedMessage.contains(normalizedWord)) {
+            boolean isCyrillic = hasCyrillic(word);
+            String normalizedWord = isCyrillic ? normalizeCyrillic(word) : normalizeLatin(word);
+            if (normalizedWord.isEmpty()) continue;
 
-                // Генерируем звёздочки по длине слова (мат -> ***)
-                String stars = new String(new char[word.length()]).replace("\0", "*");
+            String targetNormalized = isCyrillic ? normalizedCyrillic : normalizedLatin;
+            if (targetNormalized.contains(normalizedWord)) {
+                StringBuilder replacement = new StringBuilder();
+                for (int i = 0; i < word.length(); i++) {
+                    replacement.append(replaceChar);
+                }
 
-                // Генерируем умную регулярку, чтобы заменить мат в ОРИГИНАЛЬНОМ сообщении,
-                // даже если он написан как "с_у.к  а"
-                String regexPattern = buildRegexPattern(word);
-                filteredMessage = filteredMessage.replaceAll("(?i)" + regexPattern, stars);
+                String regexPattern = buildRegexPattern(word, isCyrillic);
+                filteredMessage = filteredMessage.replaceAll("(?iu)" + regexPattern, java.util.regex.Matcher.quoteReplacement(replacement.toString()));
             }
         }
 
         return filteredMessage;
     }
 
-    /**
-     * МОДУЛЬ ДЕОБФУСКАЦИИ
-     * Приводит текст к "голому" виду, снимая все попытки обхода фильтра.
-     */
-    private String normalizeText(String text) {
-        // 1. Нижний регистр
-        text = text.toLowerCase();
+    private boolean hasCyrillic(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = Character.toLowerCase(text.charAt(i));
+            if ((c >= 'а' && c <= 'я') || c == 'ё') {
+                return true;
+            }
+        }
+        return false;
+    }
 
-        // 2. Подмена английских букв-обманок на русскую кириллицу
+    /**
+     * Нормализация для кириллических слов (с деобфускацией латинских двойников).
+     */
+    private String normalizeCyrillic(String text) {
+        text = text.toLowerCase();
         text = text.replace('a', 'а').replace('o', 'о').replace('e', 'е')
                 .replace('c', 'с').replace('p', 'р').replace('x', 'х')
                 .replace('y', 'у').replace('m', 'м').replace('t', 'т')
                 .replace('b', 'в').replace('k', 'к');
-
-        // 3. Жесткая очистка: удаляем абсолютно всё, кроме русских букв
-        // (убирает пробелы, точки, цифры, символы)
         text = text.replaceAll("[^а-яё]", "");
-
-        // 4. Сжатие дубликатов: "ссуууккаа" превратится в "сука"
-        // Регулярка (.)\1+ ищет любой символ, который повторяется подряд, и заменяет его на один такой символ
         text = text.replaceAll("(.)\\1+", "$1");
-
         return text;
     }
 
     /**
-     * УМНАЯ ЗАМЕНА
-     * Строит регулярное выражение для поиска мата со вставленными между буквами символами.
-     * Пример для слова "мат": "м[^а-яё]*а[^а-яё]*т"
+     * Нормализация для латинских слов.
      */
-    private String buildRegexPattern(String word) {
+    private String normalizeLatin(String text) {
+        text = text.toLowerCase();
+        text = text.replaceAll("[^a-z]", "");
+        text = text.replaceAll("(.)\\1+", "$1");
+        return text;
+    }
+
+    /**
+     * Строит безопасную регулярку для замены слова с обходами (символы, повторы, двойники).
+     */
+    private String buildRegexPattern(String word, boolean isCyrillic) {
         StringBuilder regex = new StringBuilder();
         char[] chars = word.toLowerCase().toCharArray();
 
         for (int i = 0; i < chars.length; i++) {
-            // Добавляем текущую букву мата
-            regex.append(chars[i]);
-            regex.append("+"); // Позволяем этой букве дублироваться в оригинале
+            char c = chars[i];
+            if (isCyrillic && HOMOGLYPHS.containsKey(c)) {
+                regex.append(HOMOGLYPHS.get(c));
+            } else {
+                regex.append(Pattern.quote(String.valueOf(c)));
+            }
+            if (Character.isLetterOrDigit(c)) {
+                regex.append("+");
+            }
 
             if (i < chars.length - 1) {
-                // Между буквами разрешаем любое количество мусорных не-буквенных символов
                 regex.append("[^а-яёa-z]*");
             }
         }

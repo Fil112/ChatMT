@@ -4,18 +4,22 @@ import mt.chat.system.MonolithLoader;
 import mt.chat.utils.ColorUtils;
 import org.bukkit.entity.Player;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class ChatFilters {
 
     private final MonolithLoader loader;
-    // Храним время последнего сообщения каждого игрока в миллисекундах
-    private final Map<UUID, Long> lastMessageTime = new HashMap<>();
+    // Потокобезопасная мапа: время последнего сообщения каждого игрока в миллисекундах
+    private final Map<UUID, Long> lastMessageTime = new ConcurrentHashMap<>();
 
     public ChatFilters(MonolithLoader loader) {
         this.loader = loader;
+    }
+
+    public void cleanup(UUID uuid) {
+        lastMessageTime.remove(uuid);
     }
 
     /**
@@ -48,24 +52,20 @@ public class ChatFilters {
     }
 
     /**
-     * Проверяет сообщение на обилие КАПСА и, при необходимости, понижает регистр.
+     * Проверяет, превышает ли сообщение лимит заглавных букв.
      */
-    public String applyAntiCaps(Player player, String message) {
-        if (player.hasPermission("chatmt.bypass.caps")) return message;
-
-        boolean enabled = loader.getConfigManager().getConfig().getBoolean("filters.caps.enabled", true);
-        if (!enabled) return message;
+    public boolean isTooMuchCaps(Player player, String message) {
+        if (player.hasPermission("chatmt.bypass.caps")) return false;
+        if (!loader.getConfigManager().getConfig().getBoolean("filters.caps.enabled", true)) return false;
 
         int minLength = loader.getConfigManager().getConfig().getInt("filters.caps.min-length", 5);
         int maxPercent = loader.getConfigManager().getConfig().getInt("filters.caps.max-percent", 70);
 
-        // Короткие сообщения (типа "ОК", "ДА") не трогаем
-        if (message.length() < minLength) return message;
+        if (message.length() < minLength) return false;
 
         int capsCount = 0;
         int letterCount = 0;
 
-        // Считаем только буквы (игнорируем цифры и пробелы)
         for (char c : message.toCharArray()) {
             if (Character.isLetter(c)) {
                 letterCount++;
@@ -77,12 +77,18 @@ public class ChatFilters {
 
         if (letterCount > 0) {
             int percent = (capsCount * 100) / letterCount;
-            // Если КАПСА слишком много - понижаем регистр всего сообщения
-            if (percent >= maxPercent) {
-                return message.toLowerCase();
-            }
+            return percent >= maxPercent;
         }
+        return false;
+    }
 
-        return message; // Возвращаем как было, если всё в рамках правил
+    /**
+     * Проверяет сообщение на обилие КАПСА и, при необходимости, понижает регистр.
+     */
+    public String applyAntiCaps(Player player, String message) {
+        if (isTooMuchCaps(player, message)) {
+            return message.toLowerCase();
+        }
+        return message;
     }
 }

@@ -1,0 +1,34 @@
+name: ✨ Предложить идею (Feature Request)
+description: Есть идея для новой функции или улучшения ChatMT?
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Перед созданием предложения загляните в [RoadMap.md](../blob/main/RoadMap.md) — возможно, функция уже запланирована!
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Суть предложения
+      description: Кратко опишите, что именно вы хотите добавить или изменить.
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Какую проблему это решает?
+      description: Зачем это нужно администраторам или игрокам?
+    validations:
+      required: false
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Как вы видите реализацию / команды / конфиг?
+      placeholder: |
+        Например, команда `/chatgames top` и секция в `config.yml`: ...
+    validations:
+      required: false

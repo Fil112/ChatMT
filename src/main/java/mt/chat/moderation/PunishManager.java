@@ -2,9 +2,6 @@ package mt.chat.moderation;
 
 import mt.chat.system.MonolithLoader;
 import mt.chat.utils.ColorUtils;
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.minimessage.MiniMessage;
-import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.OfflinePlayer;
@@ -18,12 +15,13 @@ import java.sql.SQLException;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 public class PunishManager {
 
     private final MonolithLoader loader;
 
-    // Потокобезопасные коллекции для кэширования данных из БД
+    // Потокобезопасные коллекции для кэширования данных из БД (для онлайн-игроков)
     private final Map<UUID, Long> mutedPlayers = new ConcurrentHashMap<>();
     private final Map<UUID, Integer> warnedPlayers = new ConcurrentHashMap<>();
     private final Map<UUID, Long> bannedPlayers = new ConcurrentHashMap<>();
@@ -33,12 +31,33 @@ public class PunishManager {
     }
 
     // =====================================
+    // 0. АСИНХРОННЫЙ ПОИСК ИГРОКА (БЕЗ ЛАГОВ)
+    // =====================================
+
+    public void resolvePlayerAsync(String targetName, Consumer<OfflinePlayer> callback) {
+        Player online = Bukkit.getPlayerExact(targetName);
+        if (online != null) {
+            callback.accept(online);
+            return;
+        }
+        Bukkit.getScheduler().runTaskAsynchronously(loader.getPlugin(), () -> {
+            @SuppressWarnings("deprecation")
+            OfflinePlayer offline = Bukkit.getOfflinePlayer(targetName);
+            callback.accept(offline);
+        });
+    }
+
+    // =====================================
     // 1. МУТЫ (MUTES)
     // =====================================
 
     public void mutePlayer(UUID uuid, long durationMillis, String adminName, String reason) {
         long expires = (durationMillis == -1) ? -1L : System.currentTimeMillis() + durationMillis;
-        mutedPlayers.put(uuid, expires);
+        // Обновляем кэш только если игрок онлайн, чтобы не копить оффлайн-записи
+        Player online = Bukkit.getPlayer(uuid);
+        if (online != null && online.isOnline()) {
+            mutedPlayers.put(uuid, expires);
+        }
 
         Bukkit.getScheduler().runTaskAsynchronously(loader.getPlugin(), () -> {
             String sql = "REPLACE INTO chatmt_mutes (uuid, admin_name, reason, expires) VALUES (?, ?, ?, ?)";
@@ -77,6 +96,51 @@ public class PunishManager {
         });
     }
 
+    /**
+     * Снятие мута администратором по нику (работает и для оффлайн-игроков через БД)
+     */
+    public void unmutePlayer(CommandSender sender, String targetName) {
+        resolvePlayerAsync(targetName, target -> Bukkit.getScheduler().runTaskAsynchronously(loader.getPlugin(), () -> {
+            UUID targetUUID = target.getUniqueId();
+            boolean hasActiveMute = false;
+
+            try (Connection conn = loader.getDatabaseManager().getConnection();
+                 PreparedStatement ps = conn.prepareStatement("SELECT expires FROM chatmt_mutes WHERE uuid = ?")) {
+                ps.setString(1, targetUUID.toString());
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        long expires = rs.getLong("expires");
+                        hasActiveMute = (expires == -1 || expires > System.currentTimeMillis());
+                    }
+                }
+            } catch (SQLException e) {
+                loader.getLoggerMT().error("Ошибка при проверке мута в БД: " + e.getMessage());
+            }
+
+            if (!hasActiveMute && isMuted(targetUUID)) {
+                hasActiveMute = true;
+            }
+
+            final boolean found = hasActiveMute;
+            if (!found) {
+                Bukkit.getScheduler().runTask(loader.getPlugin(), () ->
+                        ColorUtils.send(sender, "<red>Игрок " + ColorUtils.escapeTags(targetName) + " не находится в муте!")
+                );
+                return;
+            }
+
+            unmutePlayer(targetUUID);
+            Bukkit.getScheduler().runTask(loader.getPlugin(), () -> {
+                ColorUtils.send(sender, "<green>Мут снят с " + ColorUtils.escapeTags(targetName));
+                Player online = Bukkit.getPlayer(targetUUID);
+                if (online != null && online.isOnline()) {
+                    ColorUtils.send(online, "<green>Ваш мут был снят!");
+                }
+                loader.getLoggerMT().logPunish(sender.getName(), targetName, "UNMUTE", "Снятие наказания");
+            });
+        }));
+    }
+
     public boolean isMuted(UUID uuid) {
         if (!mutedPlayers.containsKey(uuid)) return false;
 
@@ -103,9 +167,12 @@ public class PunishManager {
         if (target != null && target.isOnline()) {
             Bukkit.getScheduler().runTask(loader.getPlugin(), () -> {
                 String rawMessage = loader.getConfigManager().getMessages().getString("punishments.ban-screen", "&cВы заблокированы!\n&7Истекает через: &e%time%");
-                String kickMessage = rawMessage.replace("%time%", getBanRemainingTime(uuid));
+                String kickMessage = rawMessage.replace("%time%", formatTime(expires));
                 target.kickPlayer(ChatColor.translateAlternateColorCodes('&', kickMessage));
             });
+        } else {
+            // Не храним оффлайн-баны в памяти
+            bannedPlayers.remove(uuid);
         }
 
         Bukkit.getScheduler().runTaskAsynchronously(loader.getPlugin(), () -> {
@@ -142,30 +209,56 @@ public class PunishManager {
     }
 
     /**
-     * Снятие бана администратором по нику (вызывается из команды /unban)
+     * Снятие бана администратором по нику (проверяет БД напрямую, работает для оффлайн-игроков)
      */
     public void unbanPlayer(CommandSender sender, String targetName) {
-        @SuppressWarnings("deprecation")
-        OfflinePlayer target = Bukkit.getOfflinePlayer(targetName);
-        UUID targetUUID = target.getUniqueId();
+        resolvePlayerAsync(targetName, target -> Bukkit.getScheduler().runTaskAsynchronously(loader.getPlugin(), () -> {
+            UUID targetUUID = target.getUniqueId();
+            boolean hasActiveBan = false;
 
-        if (!isBanned(targetUUID)) {
-            String notBannedMsg = loader.getConfigManager().getMessages().getString(
-                    "punishments.not-banned",
-                    "<red>Игрок <yellow>%player% <red>не находится в бане!"
-            );
-            sendConverted(sender, notBannedMsg.replace("%player%", targetName));
-            return;
-        }
+            try (Connection conn = loader.getDatabaseManager().getConnection();
+                 PreparedStatement ps = conn.prepareStatement("SELECT expires FROM chatmt_bans WHERE uuid = ?")) {
+                ps.setString(1, targetUUID.toString());
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        long expires = rs.getLong("expires");
+                        hasActiveBan = (expires == -1 || expires > System.currentTimeMillis());
+                        if (!hasActiveBan) {
+                            // Просроченный бан сразу чистим
+                            unbanPlayer(targetUUID);
+                        }
+                    }
+                }
+            } catch (SQLException e) {
+                loader.getLoggerMT().error("Ошибка при проверке бана в БД: " + e.getMessage());
+            }
 
-        // Вызываем системный метод для очистки мапы и базы
-        unbanPlayer(targetUUID);
+            if (!hasActiveBan && isBanned(targetUUID)) {
+                hasActiveBan = true;
+            }
 
-        String unbanMsg = loader.getConfigManager().getMessages().getString(
-                "punishments.unban-success",
-                "<green>Игрок <white>%player% <green>был успешно разблокирован!"
-        );
-        sendConverted(sender, unbanMsg.replace("%player%", targetName));
+            final boolean found = hasActiveBan;
+            if (!found) {
+                Bukkit.getScheduler().runTask(loader.getPlugin(), () -> {
+                    String notBannedMsg = loader.getConfigManager().getMessages().getString(
+                            "punishments.not-banned",
+                            "<red>Игрок <yellow>%player% <red>не находится в бане!"
+                    );
+                    sendConverted(sender, notBannedMsg.replace("%player%", ColorUtils.escapeTags(targetName)));
+                });
+                return;
+            }
+
+            unbanPlayer(targetUUID);
+            Bukkit.getScheduler().runTask(loader.getPlugin(), () -> {
+                String unbanMsg = loader.getConfigManager().getMessages().getString(
+                        "punishments.unban-success",
+                        "<green>Игрок <white>%player% <green>был успешно разблокирован!"
+                );
+                sendConverted(sender, unbanMsg.replace("%player%", ColorUtils.escapeTags(targetName)));
+                loader.getLoggerMT().logPunish(sender.getName(), targetName, "UNBAN", "Снятие блокировки");
+            });
+        }));
     }
 
     public boolean isBanned(UUID uuid) {
@@ -186,79 +279,161 @@ public class PunishManager {
     // =====================================
 
     public void warnPlayer(UUID uuid, String targetName) {
-        int currentWarns = warnedPlayers.getOrDefault(uuid, 0) + 1;
-        int maxWarns = loader.getConfigManager().getConfig().getInt("punishments.warn-limit", 3);
+        String defaultReason = loader.getConfigManager().getMessages().getString("punishments.default-reason", "Нарушение правил");
+        warnPlayer(uuid, targetName, null, defaultReason);
+    }
 
-        if (currentWarns >= maxWarns) {
-            // Лимит достигнут -> сбрасываем варны и выдаем системное наказание (мут на 2 часа)
-            warnedPlayers.remove(uuid);
-            Bukkit.getScheduler().runTaskAsynchronously(loader.getPlugin(), () -> {
-                String sql = "DELETE FROM chatmt_warns WHERE uuid = ?";
+    public void warnPlayer(UUID uuid, String targetName, CommandSender sender, String reason) {
+        int maxWarns = loader.getConfigManager().getConfig().getInt("punishments.warn-limit", 3);
+        long warnMuteDurationMillis = loader.getConfigManager().getConfig().getLong("punishments.warn-mute-duration", 7200) * 1000L;
+
+        Bukkit.getScheduler().runTaskAsynchronously(loader.getPlugin(), () -> {
+            int dbWarns = 0;
+            try (Connection conn = loader.getDatabaseManager().getConnection();
+                 PreparedStatement ps = conn.prepareStatement("SELECT warn_count FROM chatmt_warns WHERE uuid = ?")) {
+                ps.setString(1, uuid.toString());
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        dbWarns = rs.getInt("warn_count");
+                    }
+                }
+            } catch (SQLException e) {
+                loader.getLoggerMT().error("Ошибка при чтении варнов из БД: " + e.getMessage());
+                return;
+            }
+
+            int currentWarns = dbWarns + 1;
+
+            if (currentWarns >= maxWarns) {
+                // Лимит достигнут -> сбрасываем варны и выдаем системный мут
+                warnedPlayers.remove(uuid);
                 try (Connection conn = loader.getDatabaseManager().getConnection();
-                     PreparedStatement ps = conn.prepareStatement(sql)) {
+                     PreparedStatement ps = conn.prepareStatement("DELETE FROM chatmt_warns WHERE uuid = ?")) {
                     ps.setString(1, uuid.toString());
                     ps.executeUpdate();
                 } catch (SQLException e) {
                     loader.getLoggerMT().error("Ошибка при сбросе варнов в БД: " + e.getMessage());
                 }
-            });
 
-            // Выдаем мут в основном потоке
-            Bukkit.getScheduler().runTask(loader.getPlugin(), () -> {
-                long duration = 2 * 60 * 60 * 1000L; // 2 часа
-                mutePlayer(uuid, duration, "System", "Достигнут лимит варнов (" + maxWarns + ")");
-                String limitMsg = loader.getConfigManager().getMessages().getString("punishments.warn-limit-reached", "<dark_gray>[<red>!<dark_gray>] <white>%player% <gray>получил системный мут за превышение лимита предупреждений.");
-                Bukkit.broadcastMessage(ColorUtils.colorize(limitMsg.replace("%player%", targetName)));
-            });
-        } else {
-            // Просто сохраняем новый варн
-            warnedPlayers.put(uuid, currentWarns);
-            Bukkit.getScheduler().runTaskAsynchronously(loader.getPlugin(), () -> {
-                String sql = "REPLACE INTO chatmt_warns (uuid, warn_count) VALUES (?, ?)";
+                Bukkit.getScheduler().runTask(loader.getPlugin(), () -> {
+                    mutePlayer(uuid, warnMuteDurationMillis, "System", "Достигнут лимит варнов (" + maxWarns + ")");
+                    String limitMsg = loader.getConfigManager().getMessages().getString(
+                            "punishments.warn-limit-reached",
+                            "<dark_gray>[<red>!<dark_gray>] <white>%player% <gray>получил системный мут за превышение лимита предупреждений."
+                    );
+                    ColorUtils.broadcast(limitMsg.replace("%player%", ColorUtils.escapeTags(targetName)));
+                    if (sender != null) {
+                        loader.getLoggerMT().logPunish(sender.getName(), targetName, "WARN", reason);
+                    }
+                });
+            } else {
+                // Сохраняем новый варн в БД и обновляем кэш только для онлайн-игроков
                 try (Connection conn = loader.getDatabaseManager().getConnection();
-                     PreparedStatement ps = conn.prepareStatement(sql)) {
+                     PreparedStatement ps = conn.prepareStatement("REPLACE INTO chatmt_warns (uuid, warn_count) VALUES (?, ?)")) {
                     ps.setString(1, uuid.toString());
                     ps.setInt(2, currentWarns);
                     ps.executeUpdate();
                 } catch (SQLException e) {
                     loader.getLoggerMT().error("Ошибка при сохранении варна в БД: " + e.getMessage());
                 }
-            });
-        }
+
+                final int finalWarns = currentWarns;
+                Bukkit.getScheduler().runTask(loader.getPlugin(), () -> {
+                    Player online = Bukkit.getPlayer(uuid);
+                    if (online != null && online.isOnline()) {
+                        warnedPlayers.put(uuid, finalWarns);
+                    }
+                    String bcMsg = loader.getConfigManager().getMessages().getString(
+                            "punishments.warn-broadcast",
+                            "<dark_gray>[<red>!<dark_gray>] <white>%player% <gray>получил предупреждение (<red>%current%/%max%<gray>). Причина: <white>%reason%"
+                    );
+                    ColorUtils.broadcast(bcMsg
+                            .replace("%player%", ColorUtils.escapeTags(targetName))
+                            .replace("%reason%", ColorUtils.escapeTags(reason))
+                            .replace("%current%", String.valueOf(finalWarns))
+                            .replace("%max%", String.valueOf(maxWarns)));
+                    if (sender != null) {
+                        loader.getLoggerMT().logPunish(sender.getName(), targetName, "WARN", reason);
+                    }
+                });
+            }
+        });
     }
 
     public void unwarnPlayer(UUID uuid) {
-        int currentWarns = warnedPlayers.getOrDefault(uuid, 0);
-        if (currentWarns <= 0) return;
+        Bukkit.getScheduler().runTaskAsynchronously(loader.getPlugin(), () -> {
+            int currentWarns = getWarnsFromDb(uuid);
+            if (currentWarns <= 0) return;
 
-        currentWarns--;
+            int newWarns = currentWarns - 1;
+            saveWarnsToDb(uuid, newWarns);
+        });
+    }
 
-        if (currentWarns == 0) {
+    public void unwarnPlayer(CommandSender sender, String targetName) {
+        resolvePlayerAsync(targetName, target -> Bukkit.getScheduler().runTaskAsynchronously(loader.getPlugin(), () -> {
+            UUID targetUUID = target.getUniqueId();
+            int currentWarns = getWarnsFromDb(targetUUID);
+
+            if (currentWarns <= 0) {
+                Bukkit.getScheduler().runTask(loader.getPlugin(), () -> {
+                    String noWarns = loader.getConfigManager().getMessages().getString("punishments.no-warns", "<red>У игрока <yellow>%player% <red>нет предупреждений!");
+                    ColorUtils.send(sender, noWarns.replace("%player%", ColorUtils.escapeTags(targetName)));
+                });
+                return;
+            }
+
+            int remaining = currentWarns - 1;
+            saveWarnsToDb(targetUUID, remaining);
+
+            Bukkit.getScheduler().runTask(loader.getPlugin(), () -> {
+                String successMsg = loader.getConfigManager().getMessages().getString("punishments.unwarn-success", "<green>Вы сняли предупреждение с <white>%player%<green>. Осталось варнов: <white>%warns%");
+                ColorUtils.send(sender, successMsg
+                        .replace("%player%", ColorUtils.escapeTags(targetName))
+                        .replace("%warns%", String.valueOf(remaining)));
+                loader.getLoggerMT().logPunish(sender.getName(), targetName, "UNWARN", "Снятие предупреждения");
+            });
+        }));
+    }
+
+    private int getWarnsFromDb(UUID uuid) {
+        try (Connection conn = loader.getDatabaseManager().getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT warn_count FROM chatmt_warns WHERE uuid = ?")) {
+            ps.setString(1, uuid.toString());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getInt("warn_count");
+                }
+            }
+        } catch (SQLException e) {
+            loader.getLoggerMT().error("Ошибка при чтении варнов из БД: " + e.getMessage());
+        }
+        return 0;
+    }
+
+    private void saveWarnsToDb(UUID uuid, int count) {
+        if (count <= 0) {
             warnedPlayers.remove(uuid);
-            Bukkit.getScheduler().runTaskAsynchronously(loader.getPlugin(), () -> {
-                String sql = "DELETE FROM chatmt_warns WHERE uuid = ?";
-                try (Connection conn = loader.getDatabaseManager().getConnection();
-                     PreparedStatement ps = conn.prepareStatement(sql)) {
-                    ps.setString(1, uuid.toString());
-                    ps.executeUpdate();
-                } catch (SQLException e) {
-                    loader.getLoggerMT().error("Ошибка при удалении варна из БД: " + e.getMessage());
-                }
-            });
+            try (Connection conn = loader.getDatabaseManager().getConnection();
+                 PreparedStatement ps = conn.prepareStatement("DELETE FROM chatmt_warns WHERE uuid = ?")) {
+                ps.setString(1, uuid.toString());
+                ps.executeUpdate();
+            } catch (SQLException e) {
+                loader.getLoggerMT().error("Ошибка при удалении варна из БД: " + e.getMessage());
+            }
         } else {
-            warnedPlayers.put(uuid, currentWarns);
-            final int updatedWarns = currentWarns;
-            Bukkit.getScheduler().runTaskAsynchronously(loader.getPlugin(), () -> {
-                String sql = "REPLACE INTO chatmt_warns (uuid, warn_count) VALUES (?, ?)";
-                try (Connection conn = loader.getDatabaseManager().getConnection();
-                     PreparedStatement ps = conn.prepareStatement(sql)) {
-                    ps.setString(1, uuid.toString());
-                    ps.setInt(2, updatedWarns);
-                    ps.executeUpdate();
-                } catch (SQLException e) {
-                    loader.getLoggerMT().error("Ошибка при обновлении варна в БД: " + e.getMessage());
-                }
-            });
+            Player online = Bukkit.getPlayer(uuid);
+            if (online != null && online.isOnline()) {
+                warnedPlayers.put(uuid, count);
+            }
+            try (Connection conn = loader.getDatabaseManager().getConnection();
+                 PreparedStatement ps = conn.prepareStatement("REPLACE INTO chatmt_warns (uuid, warn_count) VALUES (?, ?)")) {
+                ps.setString(1, uuid.toString());
+                ps.setInt(2, count);
+                ps.executeUpdate();
+            } catch (SQLException e) {
+                loader.getLoggerMT().error("Ошибка при обновлении варна в БД: " + e.getMessage());
+            }
         }
     }
 
@@ -270,13 +445,8 @@ public class PunishManager {
     // 4. УТИЛИТЫ И ЗАГРУЗКА
     // =====================================
 
-    /**
-     * Конвертация MiniMessage в Legacy строку для отправки
-     */
     private void sendConverted(CommandSender sender, String text) {
-        Component comp = MiniMessage.miniMessage().deserialize(text);
-        String legacyText = LegacyComponentSerializer.legacySection().serialize(comp);
-        sender.sendMessage(legacyText);
+        ColorUtils.send(sender, text);
     }
 
     /**
@@ -292,35 +462,38 @@ public class PunishManager {
 
             try (PreparedStatement ps = conn.prepareStatement(muteSql)) {
                 ps.setString(1, uuid.toString());
-                ResultSet rs = ps.executeQuery();
-                if (rs.next()) {
-                    long expires = rs.getLong("expires");
-                    if (expires == -1 || expires > System.currentTimeMillis()) {
-                        mutedPlayers.put(uuid, expires);
-                    } else {
-                        unmutePlayer(uuid);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        long expires = rs.getLong("expires");
+                        if (expires == -1 || expires > System.currentTimeMillis()) {
+                            mutedPlayers.put(uuid, expires);
+                        } else {
+                            unmutePlayer(uuid);
+                        }
                     }
                 }
             }
 
             try (PreparedStatement ps = conn.prepareStatement(banSql)) {
                 ps.setString(1, uuid.toString());
-                ResultSet rs = ps.executeQuery();
-                if (rs.next()) {
-                    long expires = rs.getLong("expires");
-                    if (expires == -1 || expires > System.currentTimeMillis()) {
-                        bannedPlayers.put(uuid, expires);
-                    } else {
-                        unbanPlayer(uuid);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        long expires = rs.getLong("expires");
+                        if (expires == -1 || expires > System.currentTimeMillis()) {
+                            bannedPlayers.put(uuid, expires);
+                        } else {
+                            unbanPlayer(uuid);
+                        }
                     }
                 }
             }
 
             try (PreparedStatement ps = conn.prepareStatement(warnSql)) {
                 ps.setString(1, uuid.toString());
-                ResultSet rs = ps.executeQuery();
-                if (rs.next()) {
-                    warnedPlayers.put(uuid, rs.getInt("warn_count"));
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        warnedPlayers.put(uuid, rs.getInt("warn_count"));
+                    }
                 }
             }
         } catch (SQLException e) {
@@ -329,7 +502,7 @@ public class PunishManager {
     }
 
     /**
-     * Очистка кэша наказаний при выходе игрока (PlayerQuitEvent)
+     * Очистка кэша наказаний при выходе или отклоненном входе игрока
      */
     public void unloadPlayer(UUID uuid) {
         mutedPlayers.remove(uuid);

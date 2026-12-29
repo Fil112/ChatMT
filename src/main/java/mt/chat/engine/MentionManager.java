@@ -15,6 +15,8 @@ import org.bukkit.event.player.PlayerQuitEvent;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class MentionManager implements Listener {
 
@@ -45,34 +47,46 @@ public class MentionManager implements Listener {
 
         // По умолчанию считаем игрока отошедшим через 3 минуты (180 сек)
         long afkTimeout = loader.getConfigManager().getConfig().getLong("chat.mentions.afk-seconds", 180) * 1000L;
+        String mentionColor = loader.getConfigManager().getConfig().getString("chat.mentions.color", "<yellow><bold>");
+        String soundName = loader.getConfigManager().getConfig().getString("chat.mentions.sound", "ENTITY_EXPERIENCE_ORB_PICKUP");
+        float volume = (float) loader.getConfigManager().getConfig().getDouble("chat.mentions.volume", 1.0);
+        float pitch = (float) loader.getConfigManager().getConfig().getDouble("chat.mentions.pitch", 1.2);
         String processedMessage = message;
 
         for (Player target : Bukkit.getOnlinePlayers()) {
             String mentionTag = "@" + target.getName();
+            Pattern pattern = Pattern.compile("(?i)(?<![a-zA-Z0-9_])" + Pattern.quote(mentionTag) + "(?![a-zA-Z0-9_])");
+            Matcher matcher = pattern.matcher(processedMessage);
 
             // Если в сообщении тегнули игрока
-            if (processedMessage.toLowerCase().contains(mentionTag.toLowerCase())) {
-                // Красим тег в желтый
-                processedMessage = processedMessage.replaceAll("(?i)" + mentionTag, "<yellow>" + mentionTag + "</yellow><white>");
+            if (matcher.find()) {
+                // Красим тег цветом из config.yml
+                processedMessage = matcher.replaceAll(Matcher.quoteReplacement(mentionColor + mentionTag + "<reset><white>"));
 
-                // Приятный звонкий звук (Pitch 1.2) со страховкой под старые ядра
-                try {
-                    target.playSound(target.getLocation(), Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 1.0f, 1.2f);
-                } catch (Exception e) {
+                // Воспроизводим звук из config.yml (если не пустой)
+                if (soundName != null && !soundName.trim().isEmpty()) {
                     try {
-                        target.playSound(target.getLocation(), Sound.valueOf("ORB_PICKUP"), 1.0f, 1.2f);
-                    } catch (Exception ignored) {}
+                        Sound sound = Sound.valueOf(soundName.trim().toUpperCase());
+                        target.playSound(target.getLocation(), sound, volume, pitch);
+                    } catch (IllegalArgumentException e) {
+                        try {
+                            target.playSound(target.getLocation(), Sound.valueOf("ORB_PICKUP"), volume, pitch);
+                        } catch (Exception ignored) {}
+                    }
                 }
 
                 // Проверяем AFK (не спамим, если игрок тегнул сам себя)
                 if (sender != null && !sender.equals(target)) {
                     long lastActive = lastActivity.getOrDefault(target.getUniqueId(), System.currentTimeMillis());
                     if (System.currentTimeMillis() - lastActive > afkTimeout) {
-                        String afkNotice = loader.getConfigManager().getMessages().getString(
-                                "system.afk-notice",
-                                "<dark_gray>[<yellow>!<dark_gray>] <gray>Игрок <yellow>%target% <gray>отошел от клавиатуры (AFK)."
-                        );
-                        sender.sendMessage(ColorUtils.colorize(afkNotice.replace("%target%", target.getName())));
+                        String afkNotice = loader.getConfigManager().getMessages().getString("system.afk-notice");
+                        if (afkNotice == null || afkNotice.isEmpty()) {
+                            afkNotice = loader.getConfigManager().getMessages().getString(
+                                    "formats.afk-notice",
+                                    "<dark_gray>[<yellow>!<dark_gray>] <gray>Игрок <yellow>%target% <gray>отошел от клавиатуры (AFK)."
+                            );
+                        }
+                        ColorUtils.send(sender, afkNotice.replace("%target%", ColorUtils.escapeTags(target.getName())));
                     }
                 }
             }

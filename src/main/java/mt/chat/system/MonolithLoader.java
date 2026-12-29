@@ -12,8 +12,10 @@ import mt.chat.listeners.PlayerJoinListener;
 import mt.chat.listeners.DeathListener;
 import mt.chat.moderation.*;
 import mt.chat.network.NetworkManager;
+import mt.chat.utils.ColorUtils;
 import mt.chat.utils.LoggerMT;
 import mt.chat.utils.SpyManager;
+import net.kyori.adventure.platform.bukkit.BukkitAudiences;
 import org.bukkit.plugin.PluginManager;
 
 public class MonolithLoader {
@@ -43,21 +45,27 @@ public class MonolithLoader {
 
     // --- Network (Bungee/Velocity) ---
     private NetworkManager networkManager;
+    private PrivateMessages privateMessages;
+    private BukkitAudiences audiences;
 
     public MonolithLoader(ChatMT plugin) {
         this.plugin = plugin;
     }
 
     public void init() {
+        plugin.getLogger().info(" -> Инициализация Adventure API (MiniMessage)...");
+        this.audiences = BukkitAudiences.create(plugin);
+        ColorUtils.initAudiences(this.audiences);
+
+        plugin.getLogger().info(" -> Запуск логгера...");
+        this.loggerMT = new LoggerMT(this);
+
         plugin.getLogger().info(" -> Загрузка конфигураций...");
         this.configManager = new ConfigManager(this);
 
         plugin.getLogger().info(" -> Подключение к Базе Данных...");
         this.databaseManager = new DatabaseManager(this);
         this.databaseManager.connect();
-
-        plugin.getLogger().info(" -> Запуск логгера...");
-        this.loggerMT = new LoggerMT(this);
 
         plugin.getLogger().info(" -> Подключение ИИ-модуля (Universal / Gemini / Local)...");
         this.aiManager = new AiManager(this);
@@ -117,9 +125,16 @@ public class MonolithLoader {
             this.databaseManager.disconnect();
         }
 
+        if (this.aiManager != null) {
+            this.aiManager.shutdown();
+        }
+
         if (this.networkManager != null) {
             this.networkManager.unregister();
         }
+
+        ColorUtils.closeAudiences();
+        this.audiences = null;
     }
 
     private void registerListeners() {
@@ -138,9 +153,12 @@ public class MonolithLoader {
         plugin.getCommand("mt").setTabCompleter(mtCmd);
 
         // Личные сообщения
-        PrivateMessages pm = new PrivateMessages(this);
-        plugin.getCommand("msg").setExecutor(pm);
-        plugin.getCommand("reply").setExecutor(pm);
+        this.privateMessages = new PrivateMessages(this);
+        plugin.getCommand("msg").setExecutor(this.privateMessages);
+        plugin.getCommand("reply").setExecutor(this.privateMessages);
+
+        // Игнор игроков
+        plugin.getCommand("ignore").setExecutor(new IgnoreCmd(this));
 
         // Команды модерации
         PunishCmd punishCmd = new PunishCmd(this);
@@ -231,5 +249,13 @@ public class MonolithLoader {
 
     public NetworkManager getNetworkManager() {
         return networkManager;
+    }
+
+    public PrivateMessages getPrivateMessages() {
+        return privateMessages;
+    }
+
+    public BukkitAudiences getAudiences() {
+        return audiences;
     }
 }

@@ -45,19 +45,24 @@ public class ChatChannel {
     }
 
     /**
-     * Проверяет, начинается ли строка с префикса или алиаса канала
+     * Проверяет, начинается ли строка с префикса или алиаса канала (с учетом границы слова)
      */
     public boolean matches(String message) {
         String lower = message.toLowerCase();
-        if (lower.startsWith(prefix.toLowerCase())) {
+        if (matchesToken(lower, prefix.toLowerCase())) {
             return true;
         }
         for (String alias : aliases) {
-            if (lower.startsWith(alias.toLowerCase())) {
+            if (matchesToken(lower, alias.toLowerCase())) {
                 return true;
             }
         }
         return false;
+    }
+
+    private boolean matchesToken(String lowerMessage, String token) {
+        if (token.isEmpty()) return false;
+        return lowerMessage.equals(token) || lowerMessage.startsWith(token + " ");
     }
 
     /**
@@ -65,11 +70,11 @@ public class ChatChannel {
      */
     public String extractMessage(String message) {
         String lower = message.toLowerCase();
-        if (lower.startsWith(prefix.toLowerCase())) {
+        if (matchesToken(lower, prefix.toLowerCase())) {
             return message.substring(prefix.length()).trim();
         }
         for (String alias : aliases) {
-            if (lower.startsWith(alias.toLowerCase())) {
+            if (matchesToken(lower, alias.toLowerCase())) {
                 return message.substring(alias.length()).trim();
             }
         }

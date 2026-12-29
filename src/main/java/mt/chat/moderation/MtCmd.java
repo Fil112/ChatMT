@@ -35,7 +35,9 @@ public class MtCmd implements CommandExecutor, TabCompleter {
 
             loader.getConfigManager().reload();
             loader.getAutoBroadcaster().start();
+            loader.getChatGamesManager().start();
             loader.getChannelManager().loadChannels();
+            loader.getNetworkManager().reload();
 
             sender.sendMessage(ColorUtils.colorize(loader.getConfigManager().getMessages().getString("system.reload", "<green>Конфигурация перезагружена!")));
             return true;
@@ -71,9 +73,13 @@ public class MtCmd implements CommandExecutor, TabCompleter {
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         List<String> completions = new ArrayList<>();
-        if (args.length == 1 && sender.hasPermission("chatmt.admin")) {
-            completions.add("reload");
-            completions.add("spy");
+        if (args.length == 1) {
+            if (sender.hasPermission("chatmt.admin")) {
+                completions.add("reload");
+            }
+            if (sender.hasPermission("chatmt.spy") || sender.hasPermission("chatmt.admin")) {
+                completions.add("spy");
+            }
         } else if (args.length == 2 && args[0].equalsIgnoreCase("spy") && sender.hasPermission("chatmt.spy")) {
             completions.add("social");
             completions.add("command");

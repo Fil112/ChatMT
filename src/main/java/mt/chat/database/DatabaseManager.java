@@ -3,13 +3,11 @@ package mt.chat.database;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import mt.chat.system.MonolithLoader;
-import org.bukkit.Bukkit;
 
 import java.io.File;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
-import java.util.UUID;
 
 public class DatabaseManager {
 
@@ -38,7 +36,7 @@ public class DatabaseManager {
             String user = loader.getConfigManager().getConfig().getString("database.mysql.username");
             String pass = loader.getConfigManager().getConfig().getString("database.mysql.password");
 
-            config.setJdbcUrl("jdbc:mysql://" + host + ":" + port + "/" + dbName + "?useSSL=false&autoReconnect=true");
+            config.setJdbcUrl("jdbc:mysql://" + host + ":" + port + "/" + dbName + "?useSSL=false");
             config.setUsername(user);
             config.setPassword(pass);
         } else {
@@ -65,7 +63,7 @@ public class DatabaseManager {
         // Таблица мутов
         String mutesTable = "CREATE TABLE IF NOT EXISTS chatmt_mutes (" +
                 "uuid VARCHAR(36) PRIMARY KEY, " +
-                "admin_name VARCHAR(16) NOT NULL, " +
+                "admin_name VARCHAR(64) NOT NULL, " +
                 "reason TEXT NOT NULL, " +
                 "expires BIGINT NOT NULL" +
                 ");";
@@ -80,7 +78,7 @@ public class DatabaseManager {
         // Таблица банов
         String bansTable = "CREATE TABLE IF NOT EXISTS chatmt_bans (" +
                 "uuid VARCHAR(36) PRIMARY KEY, " +
-                "admin_name VARCHAR(16) NOT NULL, " +
+                "admin_name VARCHAR(64) NOT NULL, " +
                 "reason TEXT NOT NULL, " +
                 "expires BIGINT NOT NULL" +
                 ");";
@@ -114,24 +112,6 @@ public class DatabaseManager {
             throw new SQLException("База данных не инициализирована!");
         }
         return dataSource.getConnection();
-    }
-
-    /**
-     * Удаление бана игрока из базы данных (Асинхронно)
-     */
-    public void removeBan(UUID uuid) {
-        Bukkit.getScheduler().runTaskAsynchronously(loader.getPlugin(), () -> {
-            String query = "DELETE FROM chatmt_bans WHERE uuid = ?";
-            try (Connection conn = getConnection();
-                 PreparedStatement ps = conn.prepareStatement(query)) {
-
-                ps.setString(1, uuid.toString());
-                ps.executeUpdate();
-
-            } catch (SQLException e) {
-                loader.getPlugin().getLogger().severe("Ошибка при снятии бана из БД: " + e.getMessage());
-            }
-        });
     }
 
     // Корректное закрытие пула соединений при выключении плагина

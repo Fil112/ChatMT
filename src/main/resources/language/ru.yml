@@ -14,7 +14,6 @@ formats:
   msg-usage: "<red>Использование: /msg <ник> <сообщение>"
   reply-usage: "<red>Использование: /reply <сообщение>"
   chat-hover: "<gray>Нажмите, чтобы написать в ЛС"
-  afk-notice: "<dark_gray>[<yellow>!<dark_gray>] <gray>Игрок <yellow>%target% <gray>сейчас отошел (AFK), он может ответить не сразу."
 system:
   no-permission: "<red>У вас нет прав для выполнения этой команды!"
   reload: "<green>ChatMT успешно перезагружен!"
@@ -25,6 +24,7 @@ system:
   console-name: "Консоль"
   player-offline: "<gray>Игрок не найден или сейчас оффлайн."
   nobody-heard: "<gray>[<red>!<gray>] <red>Вас никто не услышал... Напишите <yellow>%prefix% <red>перед сообщением для глобального чата."
+  afk-notice: "<dark_gray>[<yellow>!<dark_gray>] <gray>Игрок <yellow>%target% <gray>сейчас отошел (AFK), он может ответить не сразу."
 
 channels:
   no-permission: "<red>У вас нет доступа к этому каналу чата!"

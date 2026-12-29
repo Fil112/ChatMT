@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 🗺️ Дорожная карта (RoadMap)
+    url: https://github.com/Fil112/ChatMT/blob/main/RoadMap.md
+    about: Посмотрите запланированные функции и статус версий.

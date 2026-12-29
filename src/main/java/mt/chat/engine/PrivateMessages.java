@@ -1,9 +1,7 @@
 package mt.chat.engine;
 
 import mt.chat.system.MonolithLoader;
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.minimessage.MiniMessage;
-import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
+import mt.chat.utils.ColorUtils;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
@@ -25,6 +23,10 @@ public class PrivateMessages implements CommandExecutor {
         this.loader = loader;
     }
 
+    public void cleanup(UUID uuid) {
+        lastConversations.remove(uuid);
+    }
+
     @Override
     public boolean onCommand(@NotNull CommandSender sender, @NotNull Command command, @NotNull String label, @NotNull String[] args) {
         if (!(sender instanceof Player)) {
@@ -33,6 +35,17 @@ public class PrivateMessages implements CommandExecutor {
         }
 
         Player player = (Player) sender;
+
+        // Проверяем мут отправителя
+        if (loader.getPunishManager().isMuted(player.getUniqueId())) {
+            String muteMsg = loader.getConfigManager().getMessages().getString(
+                    "punishments.muted",
+                    "<red>У вас мут чата! Осталось: <yellow>%time%"
+            );
+            String timeLeft = loader.getPunishManager().getMuteRemainingTime(player.getUniqueId());
+            ColorUtils.send(player, muteMsg.replace("%time%", timeLeft));
+            return true;
+        }
 
         // Обработка /msg <игрок> <текст>
         if (command.getName().equalsIgnoreCase("msg")) {
@@ -120,19 +133,20 @@ public class PrivateMessages implements CommandExecutor {
         // 2. Антимат
         message = loader.getAntiSwear().filterSwear(sender, message);
 
-        // 3. Форматирование
+        // 3. Форматирование (экранируем теги в сообщении игрока)
+        String safeMessage = ColorUtils.escapeTags(message);
         String formatTo = loader.getConfigManager().getMessages().getString("formats.pm-send", "<gray>Вы -> %target%: <white>%message%");
         String formatFrom = loader.getConfigManager().getMessages().getString("formats.pm-receive", "<gray>%sender% -> Вам: <white>%message%");
 
-        String finalTo = formatTo.replace("%target%", target.getName())
-                .replace("%message%", message)
-                .replace("<message>", message);
+        String finalTo = formatTo.replace("%target%", ColorUtils.escapeTags(target.getName()))
+                .replace("%message%", safeMessage)
+                .replace("<message>", safeMessage);
 
-        String finalFrom = formatFrom.replace("%sender%", sender.getName())
-                .replace("%message%", message)
-                .replace("<message>", message);
+        String finalFrom = formatFrom.replace("%sender%", ColorUtils.escapeTags(sender.getName()))
+                .replace("%message%", safeMessage)
+                .replace("<message>", safeMessage);
 
-        // 4. Отправка
+        // 4. Отправка через Adventure API
         sendConverted(sender, finalTo);
         sendConverted(target, finalFrom);
 
@@ -152,8 +166,6 @@ public class PrivateMessages implements CommandExecutor {
     }
 
     private void sendConverted(Player player, String miniMessageText) {
-        Component comp = MiniMessage.miniMessage().deserialize(miniMessageText);
-        String legacyText = LegacyComponentSerializer.legacySection().serialize(comp);
-        player.sendMessage(legacyText);
+        ColorUtils.send(player, miniMessageText);
     }
 }

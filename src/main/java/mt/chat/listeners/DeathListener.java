@@ -1,11 +1,11 @@
 package mt.chat.listeners;
 
 import mt.chat.system.MonolithLoader;
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.minimessage.MiniMessage;
 import org.bukkit.Material;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.Projectile;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -17,7 +17,6 @@ import org.bukkit.inventory.ItemStack;
 public class DeathListener implements Listener {
 
     private final MonolithLoader loader;
-    private final MiniMessage miniMessage = MiniMessage.miniMessage();
 
     public DeathListener(MonolithLoader loader) {
         this.loader = loader;
@@ -52,19 +51,26 @@ public class DeathListener implements Listener {
                 weaponName = formatMaterialName(weapon.getType());
             }
 
-            rawMessage = rawMessage.replace("%victim%", victim.getName())
-                    .replace("%killer%", killer.getName())
-                    .replace("%weapon%", weaponName);
+            rawMessage = rawMessage.replace("%victim%", mt.chat.utils.ColorUtils.escapeTags(victim.getName()))
+                    .replace("%killer%", mt.chat.utils.ColorUtils.escapeTags(killer.getName()))
+                    .replace("%weapon%", mt.chat.utils.ColorUtils.escapeTags(weaponName));
 
         } else if (lastDamage instanceof EntityDamageByEntityEvent) {
-            // 2. PvE — загрыз моб или босс (без паттерн-матчинга под Java 8)
+            // 2. PvE — загрыз моб, босс или его снаряд (стрела скелета, фаербол и т.д.)
             EntityDamageByEntityEvent damageByEntity = (EntityDamageByEntityEvent) lastDamage;
-            if (damageByEntity.getDamager() instanceof LivingEntity) {
-                LivingEntity damager = (LivingEntity) damageByEntity.getDamager();
+            Entity source = damageByEntity.getDamager();
+            if (source instanceof Projectile) {
+                Projectile projectile = (Projectile) source;
+                if (projectile.getShooter() instanceof Entity) {
+                    source = (Entity) projectile.getShooter();
+                }
+            }
+            if (source instanceof LivingEntity) {
+                LivingEntity damager = (LivingEntity) source;
                 rawMessage = getMessage("deaths.mob", "<gray><red>%victim%</red> пал от лап <yellow>%killer%</yellow>");
                 String mobName = damager.getCustomName() != null ? damager.getCustomName() : damager.getName();
-                rawMessage = rawMessage.replace("%victim%", victim.getName())
-                        .replace("%killer%", mobName);
+                rawMessage = rawMessage.replace("%victim%", mt.chat.utils.ColorUtils.escapeTags(victim.getName()))
+                        .replace("%killer%", mt.chat.utils.ColorUtils.escapeTags(mobName));
             } else {
                 rawMessage = getMessageByCause(lastDamage.getCause(), victim);
             }

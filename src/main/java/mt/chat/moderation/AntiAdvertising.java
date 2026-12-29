@@ -25,28 +25,60 @@ public class AntiAdvertising {
         boolean enabled = loader.getConfigManager().getConfig().getBoolean("filters.advertising.enabled", true);
         if (!enabled) return false;
 
-        // Схлопываем сообщение: убираем пробелы и меняем запятые на точки,
-        // чтобы пробить хитрые попытки обхода фильтра
-        String noSpaces = message.replace(" ", "").replace(",", ".");
-        Matcher matcher = urlPattern.matcher(noSpaces);
+        List<String> whitelist = loader.getConfigManager().getConfig().getStringList("filters.advertising.whitelist");
 
-        if (matcher.find()) {
-            String foundDomain = matcher.group(1).toLowerCase();
-            List<String> whitelist = loader.getConfigManager().getConfig().getStringList("filters.advertising.whitelist");
+        // 1. Проверяем каждый домен/IP в исходном сообщении (с заменой запятых на точки)
+        if (containsBlockedDomain(message.replace(",", "."), whitelist)) {
+            block(player);
+            return true;
+        }
 
-            // Проверяем, есть ли найденная ссылка в белом списке
-            for (String allowed : whitelist) {
-                if (foundDomain.contains(allowed.toLowerCase())) {
-                    return false; // Это своя ссылка, пропускаем
-                }
-            }
-
-            // Ссылки нет в вайтлисте — рубим на корню
-            String blockMsg = loader.getConfigManager().getMessages().getString("system.ad-blocked", "<red>Реклама на сервере запрещена!");
-            player.sendMessage(ColorUtils.colorize(blockMsg));
+        // 2. Проверяем схлопнутую строку (без пробелов) для защиты от обхода "e v i l . r u"
+        //    Предварительно вырезаем явно разрешенные домены как отдельные токены, чтобы "vk.com evil.ru" не склеились
+        String cleanedForNoSpaces = message.replace(",", ".");
+        for (String allowed : whitelist) {
+            if (allowed == null || allowed.trim().isEmpty()) continue;
+            cleanedForNoSpaces = cleanedForNoSpaces.replaceAll("(?i)(^|\\s)(https?://)?(www\\.)?" + Pattern.quote(allowed.trim()) + "(/\\S*)?(?=\\s|$)", " ");
+        }
+        String noSpaces = cleanedForNoSpaces.replace(" ", "");
+        if (containsBlockedDomain(noSpaces, whitelist)) {
+            block(player);
             return true;
         }
 
         return false;
+    }
+
+    private boolean containsBlockedDomain(String input, List<String> whitelist) {
+        Matcher matcher = urlPattern.matcher(input);
+        while (matcher.find()) {
+            String foundDomain = matcher.group(1).toLowerCase();
+            if (foundDomain.startsWith("www.")) {
+                foundDomain = foundDomain.substring(4);
+            }
+            if (!isWhitelisted(foundDomain, whitelist)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isWhitelisted(String foundDomain, List<String> whitelist) {
+        for (String allowed : whitelist) {
+            if (allowed == null || allowed.trim().isEmpty()) continue;
+            String normalizedAllowed = allowed.trim().toLowerCase();
+            if (normalizedAllowed.startsWith("www.")) {
+                normalizedAllowed = normalizedAllowed.substring(4);
+            }
+            if (foundDomain.equals(normalizedAllowed) || foundDomain.endsWith("." + normalizedAllowed)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void block(Player player) {
+        String blockMsg = loader.getConfigManager().getMessages().getString("system.ad-blocked", "<red>Реклама на сервере запрещена!");
+        ColorUtils.send(player, blockMsg);
     }
 }

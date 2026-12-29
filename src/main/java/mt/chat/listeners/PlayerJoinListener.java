@@ -35,6 +35,10 @@ public class PlayerJoinListener implements Listener {
             String kickMessage = rawMessage.replace("%time%", remainingTime);
             kickMessage = ChatColor.translateAlternateColorCodes('&', kickMessage);
 
+            // Сразу чистим кэш, т.к. PlayerQuitEvent для отклонённого входа не вызывается
+            loader.getPunishManager().unloadPlayer(event.getUniqueId());
+            loader.getIgnoreManager().unloadIgnores(event.getUniqueId());
+
             event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_BANNED, kickMessage);
         }
     }
@@ -76,6 +80,15 @@ public class PlayerJoinListener implements Listener {
 
         loader.getPunishManager().unloadPlayer(event.getPlayer().getUniqueId());
         loader.getIgnoreManager().unloadIgnores(event.getPlayer().getUniqueId());
+        if (loader.getChatFilters() != null) {
+            loader.getChatFilters().cleanup(event.getPlayer().getUniqueId());
+        }
+        if (loader.getPrivateMessages() != null) {
+            loader.getPrivateMessages().cleanup(event.getPlayer().getUniqueId());
+        }
+        if (loader.getSpyManager() != null) {
+            loader.getSpyManager().cleanup(event.getPlayer().getUniqueId());
+        }
 
         String quitMessageRaw = loader.getConfigManager().getMessages().getString("formats.quit");
         if (quitMessageRaw != null && !quitMessageRaw.isEmpty()) {

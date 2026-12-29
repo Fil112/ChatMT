@@ -13,6 +13,7 @@ import org.bukkit.scheduler.BukkitTask;
 
 import java.util.*;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class ChatGamesManager implements Listener {
 
@@ -21,10 +22,10 @@ public class ChatGamesManager implements Listener {
     private BukkitTask gameTimerTask;
     private BukkitTask timeoutTask;
 
-    // Состояние текущей викторины
-    private volatile boolean isGameActive = false;
+    // Потокобезопасное состояние текущей викторины
+    private final AtomicBoolean isGameActive = new AtomicBoolean(false);
     private volatile String currentAnswer = "";
-    private long gameStartTime = 0L;
+    private volatile long gameStartTime = 0L;
 
     public ChatGamesManager(MonolithLoader loader) {
         this.loader = loader;
@@ -55,7 +56,7 @@ public class ChatGamesManager implements Listener {
         if (timeoutTask != null && !timeoutTask.isCancelled()) {
             timeoutTask.cancel();
         }
-        isGameActive = false;
+        isGameActive.set(false);
         currentAnswer = "";
     }
 
@@ -68,7 +69,7 @@ public class ChatGamesManager implements Listener {
             return;
         }
 
-        if (isGameActive) {
+        if (isGameActive.get()) {
             return;
         }
 
@@ -79,22 +80,22 @@ public class ChatGamesManager implements Listener {
             generateAnagramGame();
         }
 
-        isGameActive = true;
         gameStartTime = System.currentTimeMillis();
+        isGameActive.set(true);
 
         // Запускаем таймаут: если никто не ответит за указанное время
         long timeToAnswerSeconds = loader.getConfigManager().getConfig().getLong("games.time-to-answer", 30);
         timeoutTask = new BukkitRunnable() {
             @Override
             public void run() {
-                if (isGameActive) {
+                if (isGameActive.compareAndSet(true, false)) {
+                    String answer = currentAnswer;
+                    currentAnswer = "";
                     String timeoutMsg = loader.getConfigManager().getMessages().getString(
                             "games.timeout",
                             "<dark_gray>[<red>ИГРА<dark_gray>] <gray>Время вышло! Никто не дал верный ответ. Было загадано: <yellow>%answer%"
                     );
-                    Bukkit.broadcastMessage(ColorUtils.colorize(timeoutMsg.replace("%answer%", currentAnswer)));
-                    isGameActive = false;
-                    currentAnswer = "";
+                    ColorUtils.broadcast(timeoutMsg.replace("%answer%", ColorUtils.escapeTags(answer)));
                 }
             }
         }.runTaskLater(loader.getPlugin(), timeToAnswerSeconds * 20L);
@@ -144,40 +145,53 @@ public class ChatGamesManager implements Listener {
         String targetWord = words.get(ThreadLocalRandom.current().nextInt(words.size()));
         this.currentAnswer = targetWord.trim().toLowerCase();
 
-        // Перемешиваем буквы
+        // Перемешиваем буквы (стараемся не оставить исходное слово неизменным)
         List<Character> letters = new ArrayList<Character>();
         for (char c : targetWord.toCharArray()) {
             letters.add(c);
         }
-        Collections.shuffle(letters);
-
-        StringBuilder scrambled = new StringBuilder();
-        for (char c : letters) {
-            scrambled.append(c);
+        String scrambledStr = targetWord;
+        for (int attempt = 0; attempt < 10 && scrambledStr.equalsIgnoreCase(targetWord); attempt++) {
+            Collections.shuffle(letters);
+            StringBuilder sb = new StringBuilder();
+            for (char c : letters) {
+                sb.append(c);
+            }
+            scrambledStr = sb.toString();
         }
 
         String msg = loader.getConfigManager().getMessages().getString(
                 "games.anagram-question",
                 "<dark_gray>[<gradient:#ffaa00:#ff5500>ИГРА</gradient><dark_gray>] <white>Анаграмма: расшифруйте слово <yellow>%scrambled% <gray>(первый ответивший получит приз!)"
         );
-        Bukkit.broadcastMessage(ColorUtils.colorize(msg.replace("%scrambled%", scrambled.toString().toUpperCase())));
+        ColorUtils.broadcast(msg.replace("%scrambled%", ColorUtils.escapeTags(scrambledStr.toUpperCase())));
     }
 
-    @EventHandler(priority = EventPriority.LOWEST)
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void onChat(AsyncPlayerChatEvent event) {
-        if (!isGameActive || currentAnswer.isEmpty()) {
+        if (!isGameActive.get()) {
+            return;
+        }
+
+        String expectedAnswer = currentAnswer;
+        if (expectedAnswer.isEmpty()) {
+            return;
+        }
+
+        Player player = event.getPlayer();
+        if (loader.getPunishManager() != null && loader.getPunishManager().isMuted(player.getUniqueId())) {
             return;
         }
 
         String msg = event.getMessage().trim();
 
-        // Проверяем точное совпадение ответа (без учета регистра)
-        if (msg.equalsIgnoreCase(currentAnswer)) {
-            // Отменяем сообщение, чтобы не спамить голым ответом в чат
+        // Проверяем точное совпадение ответа и атомарно завершаем игру (защита от двойной победы)
+        if (msg.equalsIgnoreCase(expectedAnswer) && isGameActive.compareAndSet(true, false)) {
+            currentAnswer = "";
             event.setCancelled(true);
 
-            Player winner = event.getPlayer();
-            isGameActive = false;
+            final Player winner = player;
+            final String answer = expectedAnswer;
 
             if (timeoutTask != null && !timeoutTask.isCancelled()) {
                 timeoutTask.cancel();
@@ -186,30 +200,26 @@ public class ChatGamesManager implements Listener {
             double duration = (System.currentTimeMillis() - gameStartTime) / 1000.0;
             String timeFormatted = String.format(Locale.US, "%.1f", duration);
 
-            // Оповещаем весь сервер
-            String winMsg = loader.getConfigManager().getMessages().getString(
-                    "games.winner",
-                    "<dark_gray>[<gradient:#00ff88:#00b4d8>ПОБЕДА</gradient><dark_gray>] <white>Игрок <yellow>%player% <white>первым ответил правильно: <green>%answer% <gray>(за %time% сек.)!"
-            );
-            winMsg = winMsg.replace("%player%", winner.getName())
-                    .replace("%answer%", currentAnswer)
-                    .replace("%time%", timeFormatted);
-
-            Bukkit.broadcastMessage(ColorUtils.colorize(winMsg));
-
-            // Выдаем награды в главном потоке сервера через консольные команды
+            // Оповещаем весь сервер и выдаем награды в главном потоке
             List<String> commands = loader.getConfigManager().getConfig().getStringList("games.rewards");
             Bukkit.getScheduler().runTask(loader.getPlugin(), new Runnable() {
                 @Override
                 public void run() {
+                    String winMsg = loader.getConfigManager().getMessages().getString(
+                            "games.winner",
+                            "<dark_gray>[<gradient:#00ff88:#00b4d8>ПОБЕДА</gradient><dark_gray>] <white>Игрок <yellow>%player% <white>первым ответил правильно: <green>%answer% <gray>(за %time% сек.)!"
+                    );
+                    winMsg = winMsg.replace("%player%", ColorUtils.escapeTags(winner.getName()))
+                            .replace("%answer%", ColorUtils.escapeTags(answer))
+                            .replace("%time%", timeFormatted);
+                    ColorUtils.broadcast(winMsg);
+
                     for (String cmd : commands) {
                         String parsedCmd = cmd.replace("%player%", winner.getName());
                         Bukkit.dispatchCommand(Bukkit.getConsoleSender(), parsedCmd);
                     }
                 }
             });
-
-            currentAnswer = "";
         }
     }
 }

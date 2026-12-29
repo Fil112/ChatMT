@@ -3,15 +3,19 @@ package mt.chat.moderation;
 import mt.chat.system.MonolithLoader;
 import mt.chat.utils.ColorUtils;
 import org.bukkit.Bukkit;
-import org.bukkit.OfflinePlayer;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
+import java.util.Arrays;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class PunishCmd implements CommandExecutor {
+
+    private static final Pattern DURATION_PATTERN = Pattern.compile("^(\\d+)([smhdw])$", Pattern.CASE_INSENSITIVE);
 
     private final MonolithLoader loader;
 
@@ -23,160 +27,177 @@ public class PunishCmd implements CommandExecutor {
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         String cmdName = command.getName().toLowerCase();
 
-        // Проверка прав (например, chatmt.punish.kick)
-        if (!sender.hasPermission("chatmt.punish." + cmdName) && !sender.hasPermission("chatmt.unban")) {
+        // Строгая проверка прав для конкретной команды наказания
+        if (!sender.hasPermission("chatmt.punish." + cmdName)) {
             String noPerm = loader.getConfigManager().getMessages().getString("system.no-permission", "<red>У вас нет прав на эту команду!");
-            sender.sendMessage(ColorUtils.colorize(noPerm));
+            ColorUtils.send(sender, noPerm);
             return true;
         }
 
         if (args.length < 1) {
-            sender.sendMessage(ColorUtils.colorize("<red>Использование: /" + cmdName + " <игрок> [причина/время]"));
+            ColorUtils.send(sender, "<red>Использование: /" + cmdName + " <игрок> [время] [причина]");
             return true;
         }
 
         String targetName = args[0];
-        Player targetPlayer = Bukkit.getPlayer(targetName);
+        String defaultReason = loader.getConfigManager().getMessages().getString("punishments.default-reason", "Нарушение правил");
 
-        // Склеиваем причину, если она есть
-        String reason = loader.getConfigManager().getMessages().getString("punishments.default-reason", "Нарушение правил");
-        if (args.length > 1) {
-            reason = String.join(" ", args).substring(args[0].length() + 1);
-        }
-
-        // --- Обработка UNBAN ---
+        // --- Обработка UNBAN (асинхронно по БД) ---
         if (cmdName.equals("unban")) {
             loader.getPunishManager().unbanPlayer(sender, targetName);
-            loader.getLoggerMT().logPunish(sender.getName(), targetName, "UNBAN", "Снятие блокировки");
+            return true;
+        }
+
+        // --- Обработка UNMUTE (асинхронно по БД) ---
+        if (cmdName.equals("unmute")) {
+            loader.getPunishManager().unmutePlayer(sender, targetName);
+            return true;
+        }
+
+        // --- Обработка UNWARN (асинхронно по БД) ---
+        if (cmdName.equals("unwarn")) {
+            loader.getPunishManager().unwarnPlayer(sender, targetName);
             return true;
         }
 
         // --- Обработка KICK ---
         if (cmdName.equals("kick")) {
+            Player targetPlayer = Bukkit.getPlayer(targetName);
             if (targetPlayer == null || !targetPlayer.isOnline()) {
                 String offlineMsg = loader.getConfigManager().getMessages().getString("system.player-offline", "<gray>Игрок не найден или оффлайн.");
-                sender.sendMessage(ColorUtils.colorize(offlineMsg));
+                ColorUtils.send(sender, offlineMsg);
                 return true;
             }
 
+            String reason = args.length > 1 ? String.join(" ", Arrays.copyOfRange(args, 1, args.length)) : defaultReason;
             String rawMessage = loader.getConfigManager().getMessages().getString("punishments.kick-screen", "<red>Вы были кикнуты!\n<gray>Причина: <white>%reason%");
-            targetPlayer.kickPlayer(ColorUtils.colorize(rawMessage.replace("%reason%", reason)));
+            targetPlayer.kickPlayer(ColorUtils.colorize(rawMessage.replace("%reason%", ColorUtils.escapeTags(reason))));
 
             String bcMsg = loader.getConfigManager().getMessages().getString("punishments.kick-broadcast", "<dark_gray>[<red>!<dark_gray>] <white>%player% <gray>был кикнут. Причина: <white>%reason%");
-            Bukkit.broadcastMessage(ColorUtils.colorize(bcMsg.replace("%player%", targetName).replace("%reason%", reason)));
+            ColorUtils.broadcast(bcMsg
+                    .replace("%player%", ColorUtils.escapeTags(targetName))
+                    .replace("%reason%", ColorUtils.escapeTags(reason)));
 
             loader.getLoggerMT().logPunish(sender.getName(), targetName, "KICK", reason);
             return true;
         }
 
-        // --- Обработка BAN (Теперь через нашу БД) ---
+        // --- Обработка BAN (с поддержкой времени: 10s, 30m, 1h, 7d, 2w, perm) ---
         if (cmdName.equals("ban")) {
-            @SuppressWarnings("deprecation")
-            OfflinePlayer offlineTarget = Bukkit.getOfflinePlayer(targetName);
-            UUID targetUUID = offlineTarget.getUniqueId();
+            long parsedDuration = args.length > 1 ? parseDuration(args[1]) : Long.MIN_VALUE;
+            final long durationMillis;
+            final String reason;
+            if (parsedDuration != Long.MIN_VALUE) {
+                durationMillis = parsedDuration;
+                reason = args.length > 2 ? String.join(" ", Arrays.copyOfRange(args, 2, args.length)) : defaultReason;
+            } else {
+                durationMillis = -1L;
+                reason = args.length > 1 ? String.join(" ", Arrays.copyOfRange(args, 1, args.length)) : defaultReason;
+            }
 
-            // Выдаем перманентный бан (в будущем тут можно будет парсить время)
-            loader.getPunishManager().banPlayer(targetUUID, -1L, sender.getName(), reason);
+            loader.getPunishManager().resolvePlayerAsync(targetName, offlineTarget -> {
+                UUID targetUUID = offlineTarget.getUniqueId();
+                Bukkit.getScheduler().runTask(loader.getPlugin(), () -> {
+                    loader.getPunishManager().banPlayer(targetUUID, durationMillis, sender.getName(), reason);
 
-            String bcMsg = loader.getConfigManager().getMessages().getString("punishments.ban-broadcast", "<dark_gray>[<red>!<dark_gray>] <white>%player% <gray>забанен. Причина: <white>%reason%");
-            Bukkit.broadcastMessage(ColorUtils.colorize(bcMsg.replace("%player%", targetName).replace("%reason%", reason)));
+                    String bcMsg = loader.getConfigManager().getMessages().getString("punishments.ban-broadcast", "<dark_gray>[<red>!<dark_gray>] <white>%player% <gray>забанен. Причина: <white>%reason%");
+                    ColorUtils.broadcast(bcMsg
+                            .replace("%player%", ColorUtils.escapeTags(targetName))
+                            .replace("%reason%", ColorUtils.escapeTags(reason)));
 
-            loader.getLoggerMT().logPunish(sender.getName(), targetName, "BAN", reason);
+                    loader.getLoggerMT().logPunish(sender.getName(), targetName, "BAN", reason);
+                });
+            });
             return true;
         }
 
-        // --- Обработка MUTE ---
+        // --- Обработка MUTE (с поддержкой времени: 10s, 30m, 1h, 7d, 2w, perm) ---
         if (cmdName.equals("mute")) {
-            @SuppressWarnings("deprecation")
-            OfflinePlayer offlineTarget = Bukkit.getOfflinePlayer(targetName);
-
-            if (offlineTarget == null || !offlineTarget.hasPlayedBefore() && !offlineTarget.isOnline()) {
-                String notFound = loader.getConfigManager().getMessages().getString("system.player-not-found", "<gray>Игрок никогда не играл на сервере.");
-                sender.sendMessage(ColorUtils.colorize(notFound));
-                return true;
+            long parsedDuration = args.length > 1 ? parseDuration(args[1]) : Long.MIN_VALUE;
+            final long durationMillis;
+            final String reason;
+            if (parsedDuration != Long.MIN_VALUE) {
+                durationMillis = parsedDuration;
+                reason = args.length > 2 ? String.join(" ", Arrays.copyOfRange(args, 2, args.length)) : defaultReason;
+            } else {
+                durationMillis = -1L;
+                reason = args.length > 1 ? String.join(" ", Arrays.copyOfRange(args, 1, args.length)) : defaultReason;
             }
 
-            // Выдаем мут через новый метод менеджера
-            loader.getPunishManager().mutePlayer(offlineTarget.getUniqueId(), -1L, sender.getName(), reason);
+            loader.getPunishManager().resolvePlayerAsync(targetName, offlineTarget -> {
+                if (offlineTarget == null || (!offlineTarget.hasPlayedBefore() && !offlineTarget.isOnline())) {
+                    Bukkit.getScheduler().runTask(loader.getPlugin(), () -> {
+                        String notFound = loader.getConfigManager().getMessages().getString("system.player-not-found", "<gray>Игрок никогда не играл на сервере.");
+                        ColorUtils.send(sender, notFound);
+                    });
+                    return;
+                }
 
-            String bcMsg = loader.getConfigManager().getMessages().getString("punishments.mute-broadcast", "<dark_gray>[<red>!<dark_gray>] <white>%player% <gray>получил мут. Причина: <white>%reason%");
-            Bukkit.broadcastMessage(ColorUtils.colorize(bcMsg.replace("%player%", targetName).replace("%reason%", reason)));
+                UUID targetUUID = offlineTarget.getUniqueId();
+                Bukkit.getScheduler().runTask(loader.getPlugin(), () -> {
+                    loader.getPunishManager().mutePlayer(targetUUID, durationMillis, sender.getName(), reason);
 
-            loader.getLoggerMT().logPunish(sender.getName(), targetName, "MUTE", reason);
+                    String bcMsg = loader.getConfigManager().getMessages().getString("punishments.mute-broadcast", "<dark_gray>[<red>!<dark_gray>] <white>%player% <gray>получил мут. Причина: <white>%reason%");
+                    ColorUtils.broadcast(bcMsg
+                            .replace("%player%", ColorUtils.escapeTags(targetName))
+                            .replace("%reason%", ColorUtils.escapeTags(reason)));
+
+                    loader.getLoggerMT().logPunish(sender.getName(), targetName, "MUTE", reason);
+                });
+            });
             return true;
         }
 
-        // --- Обработка UNMUTE ---
-        if (cmdName.equals("unmute")) {
-            @SuppressWarnings("deprecation")
-            OfflinePlayer offlineTarget = Bukkit.getOfflinePlayer(targetName);
-
-            if (!loader.getPunishManager().isMuted(offlineTarget.getUniqueId())) {
-                sender.sendMessage(ColorUtils.colorize("<red>Игрок " + targetName + " не находится в муте!"));
-                return true;
-            }
-
-            loader.getPunishManager().unmutePlayer(offlineTarget.getUniqueId());
-            sender.sendMessage(ColorUtils.colorize("<green>Мут снят с " + targetName));
-
-            if (offlineTarget.isOnline()) {
-                ((Player) offlineTarget).sendMessage(ColorUtils.colorize("<green>Ваш мут был снят!"));
-            }
-
-            loader.getLoggerMT().logPunish(sender.getName(), targetName, "UNMUTE", "Снятие наказания");
-            return true;
-        }
-
-        // --- Обработка WARN ---
+        // --- Обработка WARN (асинхронно по БД) ---
         if (cmdName.equals("warn")) {
-            @SuppressWarnings("deprecation")
-            OfflinePlayer offlineTarget = Bukkit.getOfflinePlayer(targetName);
-
-            loader.getPunishManager().warnPlayer(offlineTarget.getUniqueId(), targetName);
-
-            int currentWarns = loader.getPunishManager().getWarns(offlineTarget.getUniqueId());
-            int maxWarns = loader.getConfigManager().getConfig().getInt("punishments.warn-limit", 3);
-
-            // Если currentWarns == 0, значит варн стал последним и игрок получил мут (счетчик обнулился)
-            if (currentWarns > 0) {
-                String bcMsg = loader.getConfigManager().getMessages().getString(
-                        "punishments.warn-broadcast",
-                        "<dark_gray>[<red>!<dark_gray>] <white>%player% <gray>получил предупреждение (<red>%current%/%max%<gray>). Причина: <white>%reason%"
-                );
-                Bukkit.broadcastMessage(ColorUtils.colorize(bcMsg
-                        .replace("%player%", targetName)
-                        .replace("%reason%", reason)
-                        .replace("%current%", String.valueOf(currentWarns))
-                        .replace("%max%", String.valueOf(maxWarns))));
-            }
-
-            loader.getLoggerMT().logPunish(sender.getName(), targetName, "WARN", reason);
-            return true;
-        }
-
-        // --- Обработка UNWARN ---
-        if (cmdName.equals("unwarn")) {
-            @SuppressWarnings("deprecation")
-            OfflinePlayer offlineTarget = Bukkit.getOfflinePlayer(targetName);
-
-            int currentWarns = loader.getPunishManager().getWarns(offlineTarget.getUniqueId());
-            if (currentWarns <= 0) {
-                String noWarns = loader.getConfigManager().getMessages().getString("punishments.no-warns", "<red>У игрока <yellow>%player% <red>нет предупреждений!");
-                sender.sendMessage(ColorUtils.colorize(noWarns.replace("%player%", targetName)));
-                return true;
-            }
-
-            loader.getPunishManager().unwarnPlayer(offlineTarget.getUniqueId());
-
-            String successMsg = loader.getConfigManager().getMessages().getString("punishments.unwarn-success", "<green>Вы сняли предупреждение с <white>%player%<green>. Осталось варнов: <white>%warns%");
-            sender.sendMessage(ColorUtils.colorize(successMsg
-                    .replace("%player%", targetName)
-                    .replace("%warns%", String.valueOf(currentWarns - 1))));
-
-            loader.getLoggerMT().logPunish(sender.getName(), targetName, "UNWARN", "Снятие предупреждения");
+            String reason = args.length > 1 ? String.join(" ", Arrays.copyOfRange(args, 1, args.length)) : defaultReason;
+            loader.getPunishManager().resolvePlayerAsync(targetName, offlineTarget ->
+                    loader.getPunishManager().warnPlayer(offlineTarget.getUniqueId(), targetName, sender, reason)
+            );
             return true;
         }
 
         return true;
+    }
+
+    /**
+     * Парсит длительность вида 30s, 15m, 1h, 7d, 2w, perm/-1.
+     * Возвращает Long.MIN_VALUE если строка не является временем.
+     */
+    private long parseDuration(String input) {
+        if (input == null) return Long.MIN_VALUE;
+        String lower = input.toLowerCase();
+        if (lower.equals("perm") || lower.equals("permanent") || lower.equals("-1")) {
+            return -1L;
+        }
+
+        Matcher matcher = DURATION_PATTERN.matcher(lower);
+        if (!matcher.matches()) {
+            return Long.MIN_VALUE;
+        }
+
+        long amount;
+        try {
+            amount = Long.parseLong(matcher.group(1));
+        } catch (NumberFormatException e) {
+            return Long.MIN_VALUE;
+        }
+        if (amount <= 0) return Long.MIN_VALUE;
+
+        String unit = matcher.group(2);
+        switch (unit) {
+            case "s":
+                return amount * 1000L;
+            case "m":
+                return amount * 60_000L;
+            case "h":
+                return amount * 3_600_000L;
+            case "d":
+                return amount * 86_400_000L;
+            case "w":
+                return amount * 604_800_000L;
+            default:
+                return Long.MIN_VALUE;
+        }
     }
 }

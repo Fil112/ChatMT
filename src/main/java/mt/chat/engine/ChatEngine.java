@@ -5,8 +5,8 @@ import mt.chat.system.MonolithLoader;
 import mt.chat.utils.ColorUtils;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.MiniMessage;
-import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.AsyncPlayerChatEvent;
 
@@ -14,15 +14,10 @@ public class ChatEngine {
 
     private final MonolithLoader loader;
     private final MiniMessage miniMessage;
-    private final LegacyComponentSerializer legacySerializer;
 
     public ChatEngine(MonolithLoader loader) {
         this.loader = loader;
         this.miniMessage = MiniMessage.miniMessage();
-        this.legacySerializer = LegacyComponentSerializer.builder()
-                .hexColors()
-                .useUnusualXRepeatedCharacterHexFormat()
-                .build();
     }
 
     public void processChat(AsyncPlayerChatEvent event) {
@@ -59,8 +54,15 @@ public class ChatEngine {
             if (finalMessage.isEmpty()) return;
         }
 
-        String format = loader.getConfigManager().getMessages().getString(formatPath, "<gray>%player_name% <dark_gray>» <white><message>");
-        dispatchMessage(sender, originalMessage, finalMessage, format, isGlobal, localRadius, "[Chat]");
+        String configFormatPath = isGlobal ? "chat.format.global" : "chat.format.local";
+        String configFormat = loader.getConfigManager().getConfig().getString(configFormatPath);
+        String format;
+        if (configFormat != null && !configFormat.trim().isEmpty()) {
+            format = configFormat;
+        } else {
+            format = loader.getConfigManager().getMessages().getString(formatPath, "<gray>%player_name% <dark_gray>» <white><message>");
+        }
+        scheduleDispatch(sender, originalMessage, finalMessage, format, isGlobal, localRadius, "[Chat]");
     }
 
     private void handleChannelMessage(Player sender, ChatChannel channel, String rawMessage) {
@@ -70,7 +72,7 @@ public class ChatEngine {
                         "channels.no-permission",
                         "<red>У вас нет доступа к этому каналу чата!"
                 );
-                sender.sendMessage(ColorUtils.colorize(noPermMsg));
+                ColorUtils.send(sender, noPermMsg);
                 return;
             }
         }
@@ -81,79 +83,101 @@ public class ChatEngine {
         }
 
         boolean isGlobal = (channel.getRadius() <= 0);
-        dispatchMessage(sender, rawMessage, messageContent, channel.getFormat(), isGlobal, channel.getRadius(), "[" + channel.getId() + "]");
+        scheduleDispatch(sender, rawMessage, messageContent, channel.getFormat(), isGlobal, channel.getRadius(), "[" + channel.getId() + "]");
 
-        // Отправка в сеть BMT для персонала
+        // Отправка в сеть BMT для персонала (чистый текст без тегов упоминаний)
         if (channel.getId().equalsIgnoreCase("staff") && loader.getNetworkManager() != null && loader.getNetworkManager().isSyncStaff()) {
             loader.getNetworkManager().sendStaffChat(sender.getName(), messageContent);
         }
     }
 
-    private void dispatchMessage(Player sender, String originalRaw, String textToSend, String formatTemplate, boolean isGlobal, int radius, String logPrefix) {
-        String hoverText = loader.getConfigManager().getMessages().getString(
+    /**
+     * Переносит работу с PlaceholderAPI, getWorld().getPlayers(), distance() и playSound()
+     * в главный поток сервера для полной потокобезопасности.
+     */
+    private void scheduleDispatch(Player sender, String originalRaw, String rawTextToSend, String formatTemplate, boolean isGlobal, int radius, String logPrefix) {
+        if (Bukkit.isPrimaryThread()) {
+            dispatchMessage(sender, originalRaw, rawTextToSend, formatTemplate, isGlobal, radius, logPrefix);
+        } else {
+            Bukkit.getScheduler().runTask(loader.getPlugin(), () -> {
+                if (!sender.isOnline()) return;
+                dispatchMessage(sender, originalRaw, rawTextToSend, formatTemplate, isGlobal, radius, logPrefix);
+            });
+        }
+    }
+
+    private void dispatchMessage(Player sender, String originalRaw, String rawTextToSend, String formatTemplate, boolean isGlobal, int radius, String logPrefix) {
+        String hoverText = ColorUtils.escapeQuoted(loader.getConfigManager().getMessages().getString(
                 "formats.chat-hover",
                 "<gray>Нажмите, чтобы написать в ЛС"
-        );
-        String interactiveName = "<click:suggest_command:'/msg " + sender.getName() + " '>" +
+        ));
+        String safeSenderName = ColorUtils.escapeTags(sender.getName());
+        String interactiveName = "<click:suggest_command:'/msg " + ColorUtils.escapeQuoted(sender.getName()) + " '>" +
                 "<hover:show_text:'" + hoverText + "'>" +
-                sender.getName() +
+                safeSenderName +
                 "</hover></click>";
 
-        String format = formatTemplate.replace("%player_name%", interactiveName);
+        String format = formatTemplate
+                .replace("%player_name%", interactiveName)
+                .replace("%player%", interactiveName);
 
         if (Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI")) {
             format = PlaceholderAPI.setPlaceholders(sender, format);
         }
 
+        // Экранируем MiniMessage-теги в тексте игрока ПЕРЕД обработкой упоминаний
+        String escapedText = ColorUtils.escapeTags(rawTextToSend);
+        String displayText = escapedText;
+
         if (loader.getMentionManager() != null) {
-            textToSend = loader.getMentionManager().processMentions(sender, textToSend);
+            displayText = loader.getMentionManager().processMentions(sender, escapedText);
         }
 
-        format = format.replace("<message>", textToSend).replace("%message%", textToSend);
+        format = format.replace("<message>", displayText).replace("%message%", displayText);
 
-        Component parsedComponent = miniMessage.deserialize(format);
-        String readyMessage = legacySerializer.serialize(parsedComponent);
+        // Отправляем настоящие Component через BukkitAudiences, чтобы работали click/hover события
+        Component readyComponent = miniMessage.deserialize(format);
 
         boolean hoverEnabled = loader.getConfigManager().getConfig().getBoolean("chat.hover-moderation.enabled", true);
-        String staffReadyMessage = readyMessage;
+        Component staffComponent = readyComponent;
         if (hoverEnabled) {
             String staffFormat = getHoverModeration(sender.getName()) + format;
-            Component staffComponent = miniMessage.deserialize(staffFormat);
-            staffReadyMessage = legacySerializer.serialize(staffComponent);
+            staffComponent = miniMessage.deserialize(staffFormat);
         }
 
         if (isGlobal) {
             for (Player p : Bukkit.getOnlinePlayers()) {
                 if (p.equals(sender) || !loader.getIgnoreManager().isIgnored(p.getUniqueId(), sender.getUniqueId())) {
                     if (hoverEnabled && p.hasPermission("chatmt.admin.hover") && !p.equals(sender)) {
-                        p.sendMessage(staffReadyMessage);
+                        ColorUtils.sendPlayer(p, staffComponent);
                     } else {
-                        p.sendMessage(readyMessage);
+                        ColorUtils.sendPlayer(p, readyComponent);
                     }
                 }
             }
-            Bukkit.getConsoleSender().sendMessage(logPrefix + " " + readyMessage);
+            ColorUtils.send(Bukkit.getConsoleSender(), Component.text(logPrefix + " ").append(readyComponent));
 
-            // В сеть отправляем только чистый глобальный чат
+            // В сеть отправляем чистый глобальный чат без тегов упоминаний
             if (logPrefix.equals("[Chat]") && loader.getNetworkManager() != null && loader.getNetworkManager().isSyncGlobal()) {
-                loader.getNetworkManager().sendGlobalChat(sender.getName(), textToSend);
+                loader.getNetworkManager().sendGlobalChat(sender.getName(), rawTextToSend);
             }
         } else {
             int receiversCount = 0;
+            Location senderLoc = sender.getLocation();
             for (Player p : sender.getWorld().getPlayers()) {
-                if (p.getLocation().distance(sender.getLocation()) <= radius) {
+                if (p.getLocation().distanceSquared(senderLoc) <= (double) radius * radius) {
                     if (p.equals(sender) || !loader.getIgnoreManager().isIgnored(p.getUniqueId(), sender.getUniqueId())) {
                         if (hoverEnabled && p.hasPermission("chatmt.admin.hover") && !p.equals(sender)) {
-                            p.sendMessage(staffReadyMessage);
+                            ColorUtils.sendPlayer(p, staffComponent);
                         } else {
-                            p.sendMessage(readyMessage);
+                            ColorUtils.sendPlayer(p, readyComponent);
                         }
                         receiversCount++;
                     }
                 }
             }
 
-            Bukkit.getConsoleSender().sendMessage(logPrefix + " [Local] " + readyMessage);
+            ColorUtils.send(Bukkit.getConsoleSender(), Component.text(logPrefix + " [Local] ").append(readyComponent));
 
             if (receiversCount == 1) {
                 String globalPrefix = loader.getConfigManager().getConfig().getString("chat.global-prefix", "!");
@@ -161,8 +185,7 @@ public class ChatEngine {
                         "system.nobody-heard",
                         "<gray>[<red>!<gray>] <red>Вас никто не услышал... Напишите <yellow>%prefix% <red>перед сообщением для глобального чата."
                 );
-                Component nobodyComp = miniMessage.deserialize(nobodyMsg.replace("%prefix%", globalPrefix));
-                sender.sendMessage(legacySerializer.serialize(nobodyComp));
+                ColorUtils.send(sender, nobodyMsg.replace("%prefix%", ColorUtils.escapeTags(globalPrefix)));
             }
         }
 
@@ -172,13 +195,14 @@ public class ChatEngine {
     }
 
     private String getHoverModeration(String targetName) {
-        String muteHover = loader.getConfigManager().getMessages().getString("punishments.hover-mute", "<red>Нажмите, чтобы выдать мут");
-        String warnHover = loader.getConfigManager().getMessages().getString("punishments.hover-warn", "<yellow>Нажмите, чтобы выдать варн");
-        String kickHover = loader.getConfigManager().getMessages().getString("punishments.hover-kick", "<dark_red>Нажмите, чтобы кикнуть");
+        String muteHover = ColorUtils.escapeQuoted(loader.getConfigManager().getMessages().getString("punishments.hover-mute", "<red>Нажмите, чтобы выдать мут"));
+        String warnHover = ColorUtils.escapeQuoted(loader.getConfigManager().getMessages().getString("punishments.hover-warn", "<yellow>Нажмите, чтобы выдать варн"));
+        String kickHover = ColorUtils.escapeQuoted(loader.getConfigManager().getMessages().getString("punishments.hover-kick", "<dark_red>Нажмите, чтобы кикнуть"));
+        String quotedTarget = ColorUtils.escapeQuoted(targetName);
 
-        String muteBtn = "<click:suggest_command:'/mute " + targetName + " 1h '><hover:show_text:'" + muteHover + "'><dark_gray>[<red>М<dark_gray>]</hover></click>";
-        String warnBtn = "<click:suggest_command:'/warn " + targetName + " '><hover:show_text:'" + warnHover + "'><dark_gray>[<yellow>В<dark_gray>]</hover></click>";
-        String kickBtn = "<click:suggest_command:'/kick " + targetName + " '><hover:show_text:'" + kickHover + "'><dark_gray>[<dark_red>К<dark_gray>]</hover></click>";
+        String muteBtn = "<click:suggest_command:'/mute " + quotedTarget + " 1h '><hover:show_text:'" + muteHover + "'><dark_gray>[<red>М<dark_gray>]</hover></click>";
+        String warnBtn = "<click:suggest_command:'/warn " + quotedTarget + " '><hover:show_text:'" + warnHover + "'><dark_gray>[<yellow>В<dark_gray>]</hover></click>";
+        String kickBtn = "<click:suggest_command:'/kick " + quotedTarget + " '><hover:show_text:'" + kickHover + "'><dark_gray>[<dark_red>К<dark_gray>]</hover></click>";
 
         return muteBtn + " " + warnBtn + " " + kickBtn + " ";
     }

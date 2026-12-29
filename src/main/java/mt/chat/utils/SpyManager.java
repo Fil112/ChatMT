@@ -33,12 +33,17 @@ public class SpyManager {
     }
 
     public void sendSocialSpyLog(Player sender, Player target, String message) {
-        String logMessage = ColorUtils.colorize("<dark_gray>[<red>Spy<dark_gray>] <gray>" + sender.getName() + " -> " + target.getName() + ": <white>" + message);
+        sendSocialSpyLog(sender.getName(), target.getName(), message, sender, target);
+    }
+
+    public void sendSocialSpyLog(String senderName, String targetName, String message, Player exclude1, Player exclude2) {
+        String safeMessage = ColorUtils.escapeTags(message);
+        String logMessage = "<dark_gray>[<red>Spy<dark_gray>] <gray>" + ColorUtils.escapeTags(senderName) + " -> " + ColorUtils.escapeTags(targetName) + ": <white>" + safeMessage;
         for (UUID uuid : socialSpyActive) {
             Player admin = Bukkit.getPlayer(uuid);
             // Отправляем лог админу, если он онлайн и не является ни отправителем, ни получателем
-            if (admin != null && admin.isOnline() && !admin.equals(sender) && !admin.equals(target)) {
-                admin.sendMessage(logMessage);
+            if (admin != null && admin.isOnline() && !admin.equals(exclude1) && !admin.equals(exclude2)) {
+                ColorUtils.send(admin, logMessage);
             }
         }
     }
@@ -56,12 +61,18 @@ public class SpyManager {
     }
 
     public void sendCommandSpyLog(Player sender, String command) {
-        String logMessage = ColorUtils.colorize("<dark_gray>[<yellow>Cmd<dark_gray>] <gray>" + sender.getName() + ": <white>" + command);
+        String safeCommand = ColorUtils.escapeTags(command);
+        String logMessage = "<dark_gray>[<yellow>Cmd<dark_gray>] <gray>" + ColorUtils.escapeTags(sender.getName()) + ": <white>" + safeCommand;
         for (UUID uuid : commandSpyActive) {
             Player admin = Bukkit.getPlayer(uuid);
             if (admin != null && admin.isOnline() && !admin.equals(sender)) {
-                admin.sendMessage(logMessage);
+                ColorUtils.send(admin, logMessage);
             }
         }
+    }
+
+    public void cleanup(UUID uuid) {
+        socialSpyActive.remove(uuid);
+        commandSpyActive.remove(uuid);
     }
 }

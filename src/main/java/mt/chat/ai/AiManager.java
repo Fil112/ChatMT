@@ -27,6 +27,11 @@ public class AiManager {
                 .build();
     }
 
+    public void shutdown() {
+        client.dispatcher().executorService().shutdown();
+        client.connectionPool().evictAll();
+    }
+
     public boolean isEnabled() {
         return loader.getConfigManager().getConfig().getBoolean("ai.enabled", true);
     }
@@ -93,6 +98,15 @@ public class AiManager {
         double temperature = loader.getConfigManager().getConfig().getDouble("ai.temperature", 0.7);
         int maxTokens = loader.getConfigManager().getConfig().getInt("ai.max-tokens", 250);
 
+        // Для облачных OpenAI-совместимых провайдеров проверяем API-ключ
+        String activeProvider = loader.getConfigManager().getConfig().getString("ai.provider", "").toLowerCase();
+        if (!"local".equals(activeProvider) && !"ollama".equals(activeProvider)) {
+            if (apiKey == null || apiKey.trim().isEmpty() || apiKey.contains("ВСТАВЬ_СЮДА")) {
+                callback.accept("§cAPI-ключ для universal/openai-compatible не настроен в config.yml!");
+                return;
+            }
+        }
+
         JsonObject root = new JsonObject();
         root.addProperty("model", model);
         root.addProperty("temperature", temperature);
@@ -157,15 +171,22 @@ public class AiManager {
                 loader.getConfigManager().getConfig().getString("ai.model", "gemini-3.5-flash-lite"));
 
         String systemPrompt = loader.getConfigManager().getConfig().getString("ai.system-prompt", "");
+        double temperature = loader.getConfigManager().getConfig().getDouble("ai.temperature", 0.7);
+        int maxTokens = loader.getConfigManager().getConfig().getInt("ai.max-tokens", 250);
 
-        if (apiKey.isEmpty() || apiKey.contains("ВСТАВЬ_СЮДА")) {
+        if (apiKey == null || apiKey.trim().isEmpty() || apiKey.contains("ВСТАВЬ_СЮДА")) {
             callback.accept("§cAPI-ключ Gemini не настроен в config.yml!");
             return;
         }
 
-        String url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + apiKey;
+        String url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + apiKey.trim();
 
         JsonObject root = new JsonObject();
+
+        JsonObject genConfig = new JsonObject();
+        genConfig.addProperty("temperature", temperature);
+        genConfig.addProperty("maxOutputTokens", maxTokens);
+        root.add("generationConfig", genConfig);
 
         if (systemPrompt != null && !systemPrompt.trim().isEmpty()) {
             JsonObject sysObj = new JsonObject();
@@ -179,6 +200,7 @@ public class AiManager {
 
         JsonArray contents = new JsonArray();
         JsonObject userContent = new JsonObject();
+        userContent.addProperty("role", "user");
         JsonArray parts = new JsonArray();
         JsonObject part = new JsonObject();
         part.addProperty("text", prompt);
@@ -201,12 +223,18 @@ public class AiManager {
 
             if (json.has("candidates") && json.getAsJsonArray("candidates").size() > 0) {
                 JsonObject firstCandidate = json.getAsJsonArray("candidates").get(0).getAsJsonObject();
-                JsonObject content = firstCandidate.getAsJsonObject("content");
-                JsonArray resParts = content.getAsJsonArray("parts");
-                callback.accept(resParts.get(0).getAsJsonObject().get("text").getAsString().trim());
-            } else {
-                callback.accept("§cПустой ответ от Gemini.");
+                if (firstCandidate.has("content") && firstCandidate.get("content").isJsonObject()) {
+                    JsonObject content = firstCandidate.getAsJsonObject("content");
+                    if (content.has("parts") && content.get("parts").isJsonArray()) {
+                        JsonArray resParts = content.getAsJsonArray("parts");
+                        if (resParts.size() > 0 && resParts.get(0).getAsJsonObject().has("text")) {
+                            callback.accept(resParts.get(0).getAsJsonObject().get("text").getAsString().trim());
+                            return;
+                        }
+                    }
+                }
             }
+            callback.accept("§cПустой ответ от Gemini.");
         }
     }
 
@@ -217,10 +245,17 @@ public class AiManager {
         String apiKey = loader.getConfigManager().getConfig().getString("ai.claude.api-key", "");
         String model = loader.getConfigManager().getConfig().getString("ai.claude.model", "claude-3-5-sonnet-20241022");
         String systemPrompt = loader.getConfigManager().getConfig().getString("ai.system-prompt", "");
+        double temperature = loader.getConfigManager().getConfig().getDouble("ai.temperature", 0.7);
         int maxTokens = loader.getConfigManager().getConfig().getInt("ai.max-tokens", 250);
+
+        if (apiKey == null || apiKey.trim().isEmpty() || apiKey.contains("ВСТАВЬ_СЮДА")) {
+            callback.accept("§cAPI-ключ Claude не настроен в config.yml!");
+            return;
+        }
 
         JsonObject root = new JsonObject();
         root.addProperty("model", model);
+        root.addProperty("temperature", temperature);
         root.addProperty("max_tokens", maxTokens);
         if (systemPrompt != null && !systemPrompt.isEmpty()) {
             root.addProperty("system", systemPrompt);
@@ -236,7 +271,7 @@ public class AiManager {
         RequestBody body = RequestBody.create(root.toString(), MediaType.parse("application/json; charset=utf-8"));
         Request request = new Request.Builder()
                 .url("https://api.anthropic.com/v1/messages")
-                .header("x-api-key", apiKey)
+                .header("x-api-key", apiKey.trim())
                 .header("anthropic-version", "2023-06-01")
                 .post(body)
                 .build();

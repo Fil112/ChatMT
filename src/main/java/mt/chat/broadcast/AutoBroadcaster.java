@@ -48,9 +48,8 @@ public class AutoBroadcaster {
                     currentIndex = 0;
                 }
 
-                // Склеиваем префикс и сообщение, затем красим
-                String finalMessage = ColorUtils.colorize(prefix + message);
-                Bukkit.broadcastMessage(finalMessage);
+                // Склеиваем префикс и сообщение и отправляем как Component (с поддержкой click/hover)
+                ColorUtils.broadcast(prefix + message);
             }
         }.runTaskTimer(loader.getPlugin(), intervalTicks, intervalTicks);
 
